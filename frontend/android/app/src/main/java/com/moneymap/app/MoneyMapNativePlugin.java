@@ -36,6 +36,7 @@ import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -200,7 +201,7 @@ public class MoneyMapNativePlugin extends Plugin {
     public void downloadApkUpdate(PluginCall call) {
         String apkUrl = call.getString("apkUrl", "");
         String version = call.getString("version", "");
-        if (apkUrl == null || !apkUrl.startsWith("https://")) {
+        if (!isAllowedApkUrl(apkUrl)) {
             call.reject("Invalid APK download URL.");
             return;
         }
@@ -238,7 +239,7 @@ public class MoneyMapNativePlugin extends Plugin {
     public void installApkUpdate(PluginCall call) {
         String apkUrl = call.getString("apkUrl", "");
         String version = call.getString("version", "");
-        if (apkUrl == null || !apkUrl.startsWith("https://")) {
+        if (!isAllowedApkUrl(apkUrl)) {
             call.reject("Invalid APK download URL.");
             return;
         }
@@ -414,9 +415,29 @@ public class MoneyMapNativePlugin extends Plugin {
         }
     }
 
+    private static boolean isAllowedApkUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            String host = uri.getHost();
+            if (host == null) return false;
+            String lowerHost = host.toLowerCase(Locale.US);
+            return lowerHost.equals("github.com")
+                || lowerHost.equals("objects.githubusercontent.com")
+                || lowerHost.equals("release-assets.githubusercontent.com")
+                || lowerHost.equals("moneymap-pl9w.vercel.app");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static HttpURLConnection openWithRedirects(String rawUrl) throws Exception {
         String current = rawUrl;
         for (int i = 0; i < MAX_REDIRECTS; i++) {
+            if (!isAllowedApkUrl(current)) {
+                throw new IllegalStateException("Blocked disallowed APK URL host.");
+            }
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
@@ -430,7 +451,7 @@ public class MoneyMapNativePlugin extends Plugin {
                 || code == 308) {
                 String location = conn.getHeaderField("Location");
                 conn.disconnect();
-                if (location == null || !location.startsWith("https://")) {
+                if (!isAllowedApkUrl(location)) {
                     throw new IllegalStateException("Invalid redirect target.");
                 }
                 current = location;

@@ -1095,33 +1095,6 @@ export default function Settings() {
         </div>
       )}
 
-      <div className="card">
-        <h2 className="text-base font-semibold text-gray-900 mb-4">Infrastructure & Cloud Services</h2>
-        <div className="space-y-3 text-sm text-gray-600">
-          <div className="flex items-center gap-3 p-3 bg-blue-50 rounded-xl">
-            <span className="text-xl">🔥</span>
-            <div>
-              <p className="font-semibold text-gray-800">Firebase Authentication & Cloud Firestore</p>
-              <p className="text-xs text-gray-500">Live multi-device sync with enterprise-grade security</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 p-3 bg-emerald-50 rounded-xl">
-            <span className="text-xl">☁️</span>
-            <div>
-              <p className="font-semibold text-gray-800">Cloudinary Media CDN</p>
-              <p className="text-xs text-gray-500">Fast optimization and edge delivery for receipts and avatars</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 p-3 bg-purple-50 rounded-xl">
-            <span className="text-xl">▲</span>
-            <div>
-              <p className="font-semibold text-gray-800">Vercel Edge Network</p>
-              <p className="text-xs text-gray-500">Global hosting with instant SSL and zero cold-starts</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* Danger Zone */}
       <div className="card border border-red-100">
         <h2 className="text-base font-semibold text-red-600 mb-2">Account Session</h2>

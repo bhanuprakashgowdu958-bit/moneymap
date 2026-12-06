@@ -6,6 +6,7 @@ import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -126,11 +127,30 @@ public class AppGuardService extends Service {
     private void fetchAndAlert(String urlStr, String pkg) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(urlStr);
+            Uri parsed = Uri.parse(urlStr);
+            if (!"https".equalsIgnoreCase(parsed.getScheme())) return;
+            String tokenParam = parsed.getQueryParameter("token");
+            String cleanUrl = urlStr;
+            if (tokenParam != null && !tokenParam.isEmpty()) {
+                Uri.Builder builder = parsed.buildUpon().clearQuery();
+                for (String key : parsed.getQueryParameterNames()) {
+                    if (!"token".equals(key)) {
+                        for (String val : parsed.getQueryParameters(key)) {
+                            builder.appendQueryParameter(key, val);
+                        }
+                    }
+                }
+                cleanUrl = builder.build().toString();
+            }
+
+            URL url = new URL(cleanUrl);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(6000);
             conn.setReadTimeout(8000);
+            if (tokenParam != null && !tokenParam.isEmpty()) {
+                conn.setRequestProperty("x-webhook-token", tokenParam);
+            }
 
             int code = conn.getResponseCode();
             if (code >= 200 && code < 300) {

@@ -622,9 +622,15 @@ export async function deleteBudget(uid, budgetId) {
 // ─────────────────────────────────────────
 
 function generateWebhookToken() {
+  const bytes = new Uint8Array(24);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `mm_${hex}`;
+  }
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
   let rand = '';
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 32; i++) {
     rand += chars[Math.floor(Math.random() * chars.length)];
   }
   return `mm_${rand}`;

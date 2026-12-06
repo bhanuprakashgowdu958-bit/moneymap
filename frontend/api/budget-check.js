@@ -4,22 +4,33 @@
 
 import {
   CATEGORY_LABELS,
+  applyCorsHeaders,
+  checkRateLimit,
   evaluateCategoryBudget,
+  getClientIp,
   getUserCurrency,
   resolveTokenUid,
 } from './_budgetHelper.js';
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-webhook-token');
+  applyCorsHeaders(req, res, {
+    methods: 'GET, POST, OPTIONS',
+    allowHeaders: 'Content-Type, Authorization, x-webhook-token',
+  });
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'GET' && req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed. Use GET or POST.' });
   }
 
-  const token = req.query?.token || req.headers['x-webhook-token'] || req.body?.token;
+  const token = req.headers['x-webhook-token'] || req.query?.token || req.body?.token;
+  const rateKey = `budget:${typeof token === 'string' && token.length > 8 ? token.slice(0, 16) : getClientIp(req)}`;
+  const rate = checkRateLimit(rateKey, 90, 60_000);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSec));
+    return res.status(429).json({ error: 'Too many requests. Please slow down.' });
+  }
+
   const rawCategory = req.query?.category || req.body?.category || 'food-delivery';
   const category = CATEGORY_LABELS[rawCategory] ? rawCategory : 'food-delivery';
   const format = req.query?.format || req.body?.format || 'json';
@@ -47,6 +58,7 @@ export default async function handler(req, res) {
       ...budget,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message || 'Internal server error' });
+    console.error('[MoneyMap budget-check] Error:', err?.message);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 }

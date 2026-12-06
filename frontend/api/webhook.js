@@ -4,9 +4,11 @@
 // saves it to Cloud Firestore, and triggers budgetAlert for expenses when over threshold.
 
 import {
-  FIREBASE_API_KEY,
-  FIRESTORE_BASE,
+  applyCorsHeaders,
+  checkRateLimit,
   evaluateCategoryBudget,
+  firestoreFetch,
+  getClientIp,
   getUserWebhookPrefs,
   resolveTokenUid,
 } from './_budgetHelper.js';
@@ -1175,13 +1177,13 @@ function normalizeAcctForMatch(hint) {
 }
 
 async function fetchRecentExpenseDocs(uid, pageSize = 150) {
-  const urls = [
-    `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}/expenses?pageSize=${pageSize}&orderBy=${encodeURIComponent('date desc')}&key=${FIREBASE_API_KEY}`,
-    `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}/expenses?pageSize=${pageSize}&orderBy=${encodeURIComponent('createdAt desc')}&key=${FIREBASE_API_KEY}`,
-    `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}/expenses?pageSize=300&key=${FIREBASE_API_KEY}`,
+  const paths = [
+    `/users/${encodeURIComponent(uid)}/expenses?pageSize=${pageSize}&orderBy=${encodeURIComponent('date desc')}`,
+    `/users/${encodeURIComponent(uid)}/expenses?pageSize=${pageSize}&orderBy=${encodeURIComponent('createdAt desc')}`,
+    `/users/${encodeURIComponent(uid)}/expenses?pageSize=300`,
   ];
-  for (const url of urls) {
-    const res = await fetch(url);
+  for (const path of paths) {
+    const res = await firestoreFetch(path);
     if (res.ok) {
       const data = await res.json();
       return data?.documents || [];
@@ -1352,8 +1354,8 @@ async function mergeIntoExistingDoc(d, parsed, nowIso) {
     const maskParams = fieldPaths
       .map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`)
       .join('&');
-    await fetch(
-      `https://firestore.googleapis.com/v1/${d.name}?${maskParams}&key=${FIREBASE_API_KEY}`,
+    await firestoreFetch(
+      `https://firestore.googleapis.com/v1/${d.name}?${maskParams}`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -1410,8 +1412,8 @@ async function resolveConcurrentDuplicateRace(uid, createdDoc, leg, nowIso) {
 
       if (isOtherWinner) {
         const merged = await mergeIntoExistingDoc(matched, leg, nowIso);
-        await fetch(
-          `https://firestore.googleapis.com/v1/${createdDoc.name}?key=${FIREBASE_API_KEY}`,
+        await firestoreFetch(
+          `https://firestore.googleapis.com/v1/${createdDoc.name}`,
           { method: 'DELETE' }
         ).catch(() => {});
         return { lostRace: true, merged };
@@ -1477,10 +1479,10 @@ async function persistTransactionLeg(uid, legInput, nowIso, sourcePackage = '', 
   };
 
   const docIdParam = leg.upiRef
-    ? `documentId=${encodeURIComponent(`tx_${leg.type}_${leg.upiRef}`)}&`
+    ? `?documentId=${encodeURIComponent(`tx_${leg.type}_${leg.upiRef}`)}`
     : '';
-  const writeRes = await fetch(
-    `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}/expenses?${docIdParam}key=${FIREBASE_API_KEY}`,
+  const writeRes = await firestoreFetch(
+    `/users/${encodeURIComponent(uid)}/expenses${docIdParam}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1537,8 +1539,8 @@ async function reconcileAccountBalance(uid, leg, nowIso, { allowEmptyLedger = fa
     let pageToken = '';
     for (let page = 0; page < 4; page++) {
       const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
-      const res = await fetch(
-        `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}/expenses?pageSize=300${tokenParam}&key=${FIREBASE_API_KEY}`
+      const res = await firestoreFetch(
+        `/users/${encodeURIComponent(uid)}/expenses?pageSize=300${tokenParam}`
       );
       if (!res.ok) return;
       const data = await res.json();
@@ -1622,8 +1624,8 @@ async function reconcileAccountBalance(uid, leg, nowIso, { allowEmptyLedger = fa
       },
     };
 
-    await fetch(
-      `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}/expenses?key=${FIREBASE_API_KEY}`,
+    await firestoreFetch(
+      `/users/${encodeURIComponent(uid)}/expenses`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1733,8 +1735,8 @@ async function enrichTransactionFromAppNotification(uid, { text, sourcePackage, 
   }
 
   const maskParams = fieldPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
-  await fetch(
-    `https://firestore.googleapis.com/v1/${matched.name}?${maskParams}&key=${FIREBASE_API_KEY}`,
+  await firestoreFetch(
+    `https://firestore.googleapis.com/v1/${matched.name}?${maskParams}`,
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -1752,16 +1754,24 @@ async function enrichTransactionFromAppNotification(uid, { text, sourcePackage, 
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-webhook-token');
+  applyCorsHeaders(req, res, {
+    methods: 'POST, OPTIONS',
+    allowHeaders: 'Content-Type, Authorization, x-webhook-token',
+  });
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed. Use POST.' });
   }
 
-  const token = req.query?.token || req.headers['x-webhook-token'];
+  const token = req.headers['x-webhook-token'] || req.query?.token;
+  const rateKey = `webhook:${typeof token === 'string' && token.length > 8 ? token.slice(0, 16) : getClientIp(req)}`;
+  const rate = checkRateLimit(rateKey, 120, 60_000);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSec));
+    return res.status(429).json({ error: 'Too many requests. Please slow down.' });
+  }
+
   const tokenCheck = await resolveTokenUid(token);
   if (tokenCheck.error) {
     return res.status(tokenCheck.status).json({ error: tokenCheck.error });
@@ -1793,6 +1803,9 @@ export default async function handler(req, res) {
   if (!smsText.trim()) {
     return res.status(400).json({ error: 'Empty SMS/notification text.' });
   }
+  if (smsText.length > 8000) {
+    return res.status(413).json({ error: 'Webhook payload too large.' });
+  }
 
   if (enrichmentOnly) {
     try {
@@ -1819,7 +1832,8 @@ export default async function handler(req, res) {
         reason: enrichRes.reason || (enrichRes.enriched ? `Enriched as ${enrichRes.title}` : 'Skipped enrichment'),
       });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Failed to process app enrichment' });
+      console.error('[MoneyMap webhook enrichment] Error:', err?.message);
+      return res.status(500).json({ error: 'Failed to process app enrichment' });
     }
   }
 
@@ -1938,6 +1952,7 @@ export default async function handler(req, res) {
       budgetAlert: budget?.shouldAlert ? budget.message : null,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message || 'Internal server error' });
+    console.error('[MoneyMap webhook] Error:', err?.message);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 }

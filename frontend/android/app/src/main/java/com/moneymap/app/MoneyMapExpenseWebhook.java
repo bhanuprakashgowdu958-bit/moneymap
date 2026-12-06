@@ -7,6 +7,7 @@ import android.database.Cursor;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.Uri;
 import android.provider.ContactsContract;
 import android.util.Log;
 import androidx.core.content.ContextCompat;
@@ -747,13 +748,34 @@ public final class MoneyMapExpenseWebhook {
     private static SendResult postPayload(Context context, String webhookUrl, JSONObject body, String sourceTag) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(webhookUrl);
+            Uri parsed = Uri.parse(webhookUrl);
+            if (!"https".equalsIgnoreCase(parsed.getScheme())) {
+                return SendResult.DROP_PERMANENT;
+            }
+            String tokenParam = parsed.getQueryParameter("token");
+            String cleanUrl = webhookUrl;
+            if (tokenParam != null && !tokenParam.isEmpty()) {
+                Uri.Builder builder = parsed.buildUpon().clearQuery();
+                for (String key : parsed.getQueryParameterNames()) {
+                    if (!"token".equals(key)) {
+                        for (String val : parsed.getQueryParameters(key)) {
+                            builder.appendQueryParameter(key, val);
+                        }
+                    }
+                }
+                cleanUrl = builder.build().toString();
+            }
+
+            URL url = new URL(cleanUrl);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            if (tokenParam != null && !tokenParam.isEmpty()) {
+                conn.setRequestProperty("x-webhook-token", tokenParam);
+            }
 
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = conn.getOutputStream()) {

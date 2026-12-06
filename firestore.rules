@@ -1,0 +1,360 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - id: string (optional, <= 128 chars; legacy spread artifact from AuthContext)
+    //   - uid: string (optional, must equal {userId} if present; immutable once set)
+    //   - name: string (optional, <= 120 chars)
+    //   - email: string (optional, empty or valid email <= 254 chars)
+    //   - currency: string (optional, 1..10 chars)
+    //   - monthlyIncome: number (optional, 0..1000000000)
+    //   - photoURL: string (optional, empty or http(s) URL <= 1000 chars)
+    //   - phoneNumber: string (optional, <= 30 chars)
+    //   - webhookToken: string (optional, <= 80 chars)
+    //   - nameAliases: map (optional, <= 500 entries)
+    //   - createdAt: timestamp | string (optional, <= 40 chars if string; immutable once set)
+    //   - updatedAt: timestamp | string (required, <= 40 chars if string)
+    //
+    // Collection: users/{userId}/expenses
+    // Document ID: {expenseId} (auto-ID or deterministic tx_{type}_{upiRef})
+    // Fields:
+    //   - type: string (required, 'expense' | 'income')
+    //   - title: string (required, 1..300 chars)
+    //   - counterparty: string (optional, <= 300 chars)
+    //   - accountHint: string (optional, <= 100 chars)
+    //   - amount: number (required, 0..1000000000)
+    //   - category: string (required, 1..64 chars)
+    //   - date: timestamp | string (required, <= 40 chars if string)
+    //   - paymentMethod: string (optional, <= 40 chars)
+    //   - note: string (optional, <= 1000 chars)
+    //   - notes: string (optional, <= 1000 chars)
+    //   - isRecurring: bool (optional)
+    //   - receiptUrl: string (optional, empty or http(s) URL <= 1000 chars)
+    //   - receiptPublicId: string (optional, <= 300 chars)
+    //   - isCreditCard: bool (optional)
+    //   - isContact: bool (optional)
+    //   - isOpeningBalance: bool (optional)
+    //   - isReconciliation: bool (optional)
+    //   - isAutoInferred: bool (optional)
+    //   - isSelfTransfer: bool (optional)
+    //   - reason: string (optional, <= 500 chars)
+    //   - rawAlert: string (optional, <= 5000 chars)
+    //   - rawSms: string (optional, <= 5000 chars)
+    //   - source: string (optional, <= 64 chars)
+    //   - sourceChannel: string (optional, <= 64 chars)
+    //   - upiRef: string (optional, <= 120 chars)
+    //   - reference: string (optional, <= 120 chars)
+    //   - dedupeKey: string (optional, <= 200 chars)
+    //   - vpa: string (optional, <= 150 chars)
+    //   - avlBalance: number (optional, 0..10000000000)
+    //   - createdAt: timestamp | string (optional, <= 40 chars if string; immutable once set)
+    //   - updatedAt: timestamp | string (optional, <= 40 chars if string)
+    //
+    // Collection: users/{userId}/budgets
+    // Document ID: {budgetId} ({category}_{month}_{year})
+    // Fields:
+    //   - category: string (required, 1..64 chars)
+    //   - limit: number (required, > 0 && <= 1000000000)
+    //   - month: int (required, 1..12)
+    //   - year: int (required, 2000..2100)
+    //   - alertAt: number (optional, 1..100)
+    //   - createdAt: timestamp | string (optional, <= 40 chars if string; immutable once set)
+    //   - updatedAt: timestamp | string (optional, <= 40 chars if string)
+    //
+    // Collection: webhookTokens
+    // Document ID: {tokenId} (mm_<24+ alphanumeric chars>)
+    // Fields:
+    //   - uid: string (required, must equal request.auth.uid; immutable)
+    //   - createdAt: timestamp (required, must equal request.time on create; immutable)
+    //
+    // Note: Server-side routes (/api/webhook, /api/budget-check) use Firebase Admin /
+    // Service Account credentials, which bypass client security rules.
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource != null && request.auth.uid == resource.data.uid;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in resource.data) ||
+        !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalTimestampOrString(data, field) {
+      return !(field in data) ||
+        data[field] is timestamp ||
+        (data[field] is string && data[field].size() > 0 && data[field].size() <= 40);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isCreatedAtUnchanged() {
+      return !('createdAt' in resource.data) ||
+        ('createdAt' in request.resource.data &&
+         request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      return hasRequiredFields(data, ['updatedAt']) &&
+        hasOnlyAllowedFields(data, [
+          'id',
+          'uid',
+          'name',
+          'email',
+          'currency',
+          'monthlyIncome',
+          'photoURL',
+          'phoneNumber',
+          'webhookToken',
+          'nameAliases',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidOptionalString(data, 'id', 1, 128) &&
+        (!('uid' in data) || (data.uid is string && data.uid == userId)) &&
+        isValidOptionalString(data, 'name', 0, 120) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 254 && (data.email == '' || isValidEmail(data.email)))) &&
+        isValidOptionalString(data, 'currency', 1, 10) &&
+        (!('monthlyIncome' in data) || (data.monthlyIncome is number && data.monthlyIncome >= 0 && data.monthlyIncome <= 1000000000)) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000 && (data.photoURL == '' || isValidUrl(data.photoURL)))) &&
+        isValidOptionalString(data, 'phoneNumber', 0, 30) &&
+        isValidOptionalString(data, 'webhookToken', 0, 80) &&
+        (!('nameAliases' in data) || (data.nameAliases is map && data.nameAliases.size() <= 500)) &&
+        isValidOptionalTimestampOrString(data, 'createdAt') &&
+        (data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40));
+    }
+
+    function isValidExpense(data) {
+      return hasRequiredFields(data, ['type', 'title', 'amount', 'category', 'date']) &&
+        hasOnlyAllowedFields(data, [
+          'type',
+          'title',
+          'counterparty',
+          'accountHint',
+          'amount',
+          'category',
+          'date',
+          'paymentMethod',
+          'note',
+          'notes',
+          'isRecurring',
+          'receiptUrl',
+          'receiptPublicId',
+          'isCreditCard',
+          'isContact',
+          'isOpeningBalance',
+          'isReconciliation',
+          'isAutoInferred',
+          'isSelfTransfer',
+          'reason',
+          'rawAlert',
+          'rawSms',
+          'source',
+          'sourceChannel',
+          'upiRef',
+          'reference',
+          'dedupeKey',
+          'vpa',
+          'avlBalance',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.type is string && data.type in ['expense', 'income'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000000 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+        (data.date is timestamp || (data.date is string && data.date.size() > 0 && data.date.size() <= 40)) &&
+        isValidOptionalString(data, 'counterparty', 0, 300) &&
+        isValidOptionalString(data, 'accountHint', 0, 100) &&
+        isValidOptionalString(data, 'paymentMethod', 0, 40) &&
+        isValidOptionalString(data, 'note', 0, 1000) &&
+        isValidOptionalString(data, 'notes', 0, 1000) &&
+        isValidOptionalString(data, 'receiptPublicId', 0, 300) &&
+        (!('receiptUrl' in data) || (data.receiptUrl is string && data.receiptUrl.size() <= 1000 && (data.receiptUrl == '' || isValidUrl(data.receiptUrl)))) &&
+        isValidOptionalString(data, 'reason', 0, 500) &&
+        isValidOptionalString(data, 'rawAlert', 0, 5000) &&
+        isValidOptionalString(data, 'rawSms', 0, 5000) &&
+        isValidOptionalString(data, 'source', 0, 64) &&
+        isValidOptionalString(data, 'sourceChannel', 0, 64) &&
+        isValidOptionalString(data, 'upiRef', 0, 120) &&
+        isValidOptionalString(data, 'reference', 0, 120) &&
+        isValidOptionalString(data, 'dedupeKey', 0, 200) &&
+        isValidOptionalString(data, 'vpa', 0, 150) &&
+        isValidOptionalBool(data, 'isRecurring') &&
+        isValidOptionalBool(data, 'isCreditCard') &&
+        isValidOptionalBool(data, 'isContact') &&
+        isValidOptionalBool(data, 'isOpeningBalance') &&
+        isValidOptionalBool(data, 'isReconciliation') &&
+        isValidOptionalBool(data, 'isAutoInferred') &&
+        isValidOptionalBool(data, 'isSelfTransfer') &&
+        (!('avlBalance' in data) || (data.avlBalance is number && data.avlBalance >= 0 && data.avlBalance <= 10000000000)) &&
+        isValidOptionalTimestampOrString(data, 'createdAt') &&
+        isValidOptionalTimestampOrString(data, 'updatedAt');
+    }
+
+    function isValidBudget(data) {
+      return hasRequiredFields(data, ['category', 'limit', 'month', 'year']) &&
+        hasOnlyAllowedFields(data, [
+          'category',
+          'limit',
+          'month',
+          'year',
+          'alertAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+        data.limit is number && data.limit > 0 && data.limit <= 1000000000 &&
+        data.month is int && data.month >= 1 && data.month <= 12 &&
+        data.year is int && data.year >= 2000 && data.year <= 2100 &&
+        (!('alertAt' in data) || (data.alertAt is number && data.alertAt >= 1 && data.alertAt <= 100)) &&
+        isValidOptionalTimestampOrString(data, 'createdAt') &&
+        isValidOptionalTimestampOrString(data, 'updatedAt');
+    }
+
+    function isValidWebhookToken(data, tokenId) {
+      return tokenId.matches("^mm_[a-z0-9]{16,64}$") &&
+        hasRequiredFields(data, ['uid', 'createdAt']) &&
+        hasOnlyAllowedFields(data, ['uid', 'createdAt']) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.createdAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile documents (contain PII: email, phoneNumber, monthlyIncome, webhookToken)
+    match /users/{userId} {
+      // Strictly owner-only direct document reads
+      allow get: if isOwner(userId);
+      // Allow verified accounts (e.g. Google OAuth) to query by their own verified email
+      // for cross-UID profile recovery without exposing other users or permitting blanket listing
+      allow list: if isAuthenticated() &&
+        request.auth.token.email_verified == true &&
+        resource.data.email == request.auth.token.email;
+
+      allow create: if isOwner(userId) &&
+        uidUnchanged() &&
+        isValidUser(request.resource.data, userId);
+
+      allow update: if isOwner(userId) &&
+        uidNotModified() &&
+        isCreatedAtUnchanged() &&
+        isValidUser(request.resource.data, userId);
+
+      allow delete: if false;
+
+      // User expenses & income transactions
+      match /expenses/{expenseId} {
+        allow read: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidExpense(request.resource.data);
+
+        allow update: if isOwner(userId) &&
+          isCreatedAtUnchanged() &&
+          isValidExpense(request.resource.data);
+
+        allow delete: if isOwner(userId);
+      }
+
+      // User monthly category budgets
+      match /budgets/{budgetId} {
+        allow read: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidBudget(request.resource.data);
+
+        allow update: if isOwner(userId) &&
+          isCreatedAtUnchanged() &&
+          isValidBudget(request.resource.data);
+
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Personal SMS/Email webhook tokens (looked up server-side via Admin SDK)
+    match /webhookTokens/{tokenId} {
+      allow get: if isDocOwner();
+      allow list: if false;
+
+      allow create: if isAuthenticated() &&
+        isValidWebhookToken(request.resource.data, tokenId);
+
+      allow update: if false;
+
+      // Allow owner to delete their existing token, or delete a missing stale token
+      // only if it matches the webhookToken currently recorded on their own /users/{uid} profile
+      // (prevents token-existence probing by third parties)
+      allow delete: if isAuthenticated() &&
+        (isDocOwner() ||
+         (resource == null &&
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.webhookToken == tokenId));
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

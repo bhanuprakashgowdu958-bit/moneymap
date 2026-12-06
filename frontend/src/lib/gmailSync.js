@@ -14,6 +14,39 @@ const STORAGE_KEY_TOKEN = 'moneymap_gmail_access_token';
 const STORAGE_KEY_META = 'moneymap_gmail_sync_meta';
 const STORAGE_KEY_SYNCED_IDS = 'moneymap_synced_email_ids';
 
+let gmailAccessTokenMemory = '';
+
+function readGmailToken() {
+  if (gmailAccessTokenMemory) return gmailAccessTokenMemory;
+  if (typeof window === 'undefined') return '';
+  try {
+    // Purge legacy persistent localStorage token if present
+    if (localStorage.getItem(STORAGE_KEY_TOKEN)) {
+      localStorage.removeItem(STORAGE_KEY_TOKEN);
+    }
+    const token = sessionStorage.getItem(STORAGE_KEY_TOKEN) || '';
+    if (token) gmailAccessTokenMemory = token;
+    return token;
+  } catch {
+    return '';
+  }
+}
+
+function writeGmailToken(token) {
+  gmailAccessTokenMemory = token || '';
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(STORAGE_KEY_TOKEN);
+    if (token) {
+      sessionStorage.setItem(STORAGE_KEY_TOKEN, token);
+    } else {
+      sessionStorage.removeItem(STORAGE_KEY_TOKEN);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 const AUTO_SYNC_COOLDOWN_MS = 60_000;
 const MAX_CACHED_EMAIL_IDS = 500;
@@ -112,7 +145,7 @@ export function extractEmailAlertText(msgData) {
 
 export function isGmailSyncConnected() {
   if (typeof window === 'undefined') return false;
-  return Boolean(localStorage.getItem(STORAGE_KEY_TOKEN));
+  return Boolean(readGmailToken());
 }
 
 export function getGmailSyncState() {
@@ -129,7 +162,7 @@ export function getGmailSyncState() {
 
 export function disconnectGmailSync() {
   if (typeof window === 'undefined') return;
-  localStorage.removeItem(STORAGE_KEY_TOKEN);
+  writeGmailToken('');
   localStorage.removeItem(STORAGE_KEY_META);
 }
 
@@ -140,7 +173,7 @@ export async function connectGmailSync() {
   try {
     if (isNativeAndroid()) {
       const { accessToken, email } = await nativeGoogleGmailAuth();
-      localStorage.setItem(STORAGE_KEY_TOKEN, accessToken);
+      writeGmailToken(accessToken);
       writeMeta({
         email: email || readMeta().email || 'Connected Gmail',
         connectedAt: Date.now(),
@@ -160,7 +193,7 @@ export async function connectGmailSync() {
       const email = cred?.user?.email || '';
 
       if (accessToken) {
-        localStorage.setItem(STORAGE_KEY_TOKEN, accessToken);
+        writeGmailToken(accessToken);
         writeMeta({
           email: email || readMeta().email || 'Connected Gmail',
           connectedAt: Date.now(),
@@ -181,7 +214,7 @@ export async function connectGmailSync() {
  * Fetch and parse candidate transactions from Gmail without writing to Firestore.
  */
 export async function fetchGmailTransactions() {
-  const token = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_TOKEN) : '';
+  const token = typeof window !== 'undefined' ? readGmailToken() : '';
   if (!token || token === 'demo_gmail_access_token') {
     return { items: [], unauthorized: false, scannedIds: [] };
   }
@@ -288,11 +321,12 @@ export async function importGmailTransactions(transactions, userId, webhookToken
 
     try {
       if (resolvedToken && t.combinedText) {
-        const res = await fetch(
-          `${LIVE_API_ORIGIN}/api/webhook?token=${encodeURIComponent(resolvedToken)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+        const res = await fetch(`${LIVE_API_ORIGIN}/api/webhook`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-webhook-token': resolvedToken,
+          },
             body: JSON.stringify({
               text: t.combinedText,
               notificationTitle: t.subject,
@@ -370,7 +404,7 @@ export async function syncGmailTransactionsNow({
   }
 
   const run = async () => {
-    let token = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_TOKEN) : '';
+    let token = typeof window !== 'undefined' ? readGmailToken() : '';
     if (!token) {
       if (!allowInteractiveRefresh) {
         return { syncedCount: 0, deduplicatedCount: 0, scannedCount: 0, needsReconnect: Boolean(readMeta().email) };
@@ -391,7 +425,7 @@ export async function syncGmailTransactionsNow({
     }
 
     if (fetched.unauthorized) {
-      localStorage.removeItem(STORAGE_KEY_TOKEN);
+      writeGmailToken('');
       writeMeta({ needsReconnect: true });
       return { syncedCount: 0, deduplicatedCount: 0, scannedCount: 0, needsReconnect: true };
     }
