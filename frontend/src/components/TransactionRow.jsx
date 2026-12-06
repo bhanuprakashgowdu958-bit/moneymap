@@ -1,10 +1,36 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Copy, MessageSquareText, Pencil, X } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { formatCurrency, formatDate, getTransactionDisplay } from '../lib/constants';
+import {
+  CATEGORIES,
+  INCOME_CATEGORIES,
+  UNLABELED_PARTY_NAMES,
+  formatCurrency,
+  formatDate,
+  getTransactionDisplay,
+} from '../lib/constants';
 
 const LONG_PRESS_MS = 450;
 const MOVE_CANCEL_PX = 10;
+
+const QUICK_EXPENSE_PRESETS = [
+  { label: 'Mutual Fund / SIP', category: 'savings-investment', icon: '📈', reason: 'Mutual fund / SIP investment' },
+  { label: 'ATM Cash Withdrawal', category: 'other', icon: '💵', reason: 'ATM cash withdrawal' },
+  { label: 'Friend / Family', category: 'gifts-social', icon: '🤝', reason: 'Sent to friend / family' },
+  { label: 'Food & Dining', category: 'food-delivery', icon: '🍽️', reason: 'Food & dining expense' },
+  { label: 'Groceries', category: 'groceries', icon: '🛒', reason: 'Groceries & essentials' },
+  { label: 'Fuel / Travel', category: 'transport', icon: '⛽', reason: 'Fuel / travel payment' },
+  { label: 'Shopping', category: 'shopping', icon: '🛍️', reason: 'Shopping purchase' },
+  { label: 'Rent / Bills', category: 'housing', icon: '🏠', reason: 'Rent / household bills' },
+  { label: 'Medical', category: 'health-wellness', icon: '💊', reason: 'Medical / pharmacy' },
+];
+
+const QUICK_INCOME_PRESETS = [
+  { label: 'Friend / Family', category: 'upi-received', icon: '🤝', reason: 'Money received from friend / family' },
+  { label: 'Salary', category: 'salary', icon: '💼', reason: 'Monthly salary credited' },
+  { label: 'Client / Business', category: 'freelance-business', icon: '💻', reason: 'Business / freelance payment' },
+  { label: 'Refund / Cashback', category: 'refund-cashback', icon: '🎁', reason: 'Refund / cashback credited' },
+];
 
 /**
  * Shared PhonePe-style transaction row displaying clear direction arrows,
@@ -22,6 +48,8 @@ export default function TransactionRow({
 }) {
   const {
     isIncome,
+    isUnlabeled,
+    formattedTime,
     cat,
     paymentMeta,
     directionLabel,
@@ -35,18 +63,25 @@ export default function TransactionRow({
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [reasonDraft, setReasonDraft] = useState('');
+  const [categoryDraft, setCategoryDraft] = useState(transaction?.category || 'other');
   const [applyToAll, setApplyToAll] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const timerRef = useRef(null);
   const startPosRef = useRef({ x: 0, y: 0 });
+  const didMoveRef = useRef(false);
 
   const exactSmsText = transaction?.rawSms || transaction?.rawAlert || '';
   const primaryReason = reason || transaction?.note || '';
+  const presets = isIncome ? QUICK_INCOME_PRESETS : QUICK_EXPENSE_PRESETS;
+  const categoryOptions = isIncome ? INCOME_CATEGORIES : CATEGORIES;
+  const rawStoredName = String(transaction?.counterparty || transaction?.title || '').trim().toLowerCase();
+  const canApplyToAll = Boolean(transaction?.vpa) || (!isUnlabeled && rawStoredName && !UNLABELED_PARTY_NAMES.has(rawStoredName));
 
-  const dateText = compact
+  const datePart = compact
     ? new Date(transaction.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
     : formatDate(transaction.date);
+  const dateText = formattedTime ? `${datePart} · ${formattedTime}` : datePart;
 
   const clearPressTimer = () => {
     if (timerRef.current) {
@@ -57,7 +92,7 @@ export default function TransactionRow({
 
   useEffect(() => clearPressTimer, []);
 
-  const openSmsModal = () => {
+  const openSmsModal = (startInIdentifyMode = false) => {
     clearPressTimer();
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       try {
@@ -66,58 +101,87 @@ export default function TransactionRow({
         // Ignore vibration unsupported
       }
     }
-    setEditing(false);
+    if (startInIdentifyMode && onUpdateDetails) {
+      setTitleDraft(isUnlabeled ? '' : (displayName || transaction?.title || ''));
+      setReasonDraft(isUnlabeled ? '' : (transaction?.reason || ''));
+      setCategoryDraft(transaction?.category || (isIncome ? 'upi-received' : 'other'));
+      setApplyToAll(canApplyToAll);
+      setEditing(true);
+    } else {
+      setEditing(false);
+    }
     setShowSmsModal(true);
   };
 
   const handleTouchStart = (e) => {
+    didMoveRef.current = false;
     if (e.touches && e.touches.length === 1) {
       startPosRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
     }
     clearPressTimer();
-    timerRef.current = setTimeout(openSmsModal, LONG_PRESS_MS);
+    timerRef.current = setTimeout(() => openSmsModal(false), LONG_PRESS_MS);
   };
 
   const handleTouchMove = (e) => {
-    if (!timerRef.current || !e.touches || e.touches.length !== 1) return;
+    if (!e.touches || e.touches.length !== 1) return;
     const dx = Math.abs(e.touches[0].clientX - startPosRef.current.x);
     const dy = Math.abs(e.touches[0].clientY - startPosRef.current.y);
     if (dx > MOVE_CANCEL_PX || dy > MOVE_CANCEL_PX) {
+      didMoveRef.current = true;
       clearPressTimer();
     }
   };
 
   const handleMouseDown = (e) => {
     if (e.button !== 0) return;
+    didMoveRef.current = false;
     startPosRef.current = { x: e.clientX, y: e.clientY };
     clearPressTimer();
-    timerRef.current = setTimeout(openSmsModal, LONG_PRESS_MS);
+    timerRef.current = setTimeout(() => openSmsModal(false), LONG_PRESS_MS);
   };
 
   const handleMouseMove = (e) => {
-    if (!timerRef.current) return;
     const dx = Math.abs(e.clientX - startPosRef.current.x);
     const dy = Math.abs(e.clientY - startPosRef.current.y);
     if (dx > MOVE_CANCEL_PX || dy > MOVE_CANCEL_PX) {
+      didMoveRef.current = true;
       clearPressTimer();
     }
   };
 
-  const handleCopySms = async () => {
-    if (!exactSmsText) return;
+  const handleRowClick = () => {
+    if (didMoveRef.current) return;
+    if (isUnlabeled && onUpdateDetails) {
+      openSmsModal(true);
+    }
+  };
+
+  const handleCopyText = async (val, okMsg) => {
+    if (!val) return;
     try {
-      await navigator.clipboard.writeText(exactSmsText);
-      toast.success('Copied SMS text');
+      await navigator.clipboard.writeText(val);
+      toast.success(okMsg);
     } catch {
-      toast.error('Could not copy SMS text');
+      toast.error('Could not copy');
     }
   };
 
   const startEdit = () => {
-    setTitleDraft(displayName || transaction?.title || '');
-    setReasonDraft(transaction?.reason || '');
-    setApplyToAll(true);
+    setTitleDraft(isUnlabeled ? '' : (displayName || transaction?.title || ''));
+    setReasonDraft(isUnlabeled ? '' : (transaction?.reason || ''));
+    setCategoryDraft(transaction?.category || (isIncome ? 'upi-received' : 'other'));
+    setApplyToAll(canApplyToAll);
     setEditing(true);
+  };
+
+  const applyPreset = (preset) => {
+    setTitleDraft(preset.label);
+    setCategoryDraft(preset.category);
+    if (!reasonDraft.trim()) {
+      const timePiece = formattedTime ? ` at ${formattedTime}` : '';
+      const acctPiece = transaction?.accountHint ? ` from ${transaction.accountHint}` : '';
+      setReasonDraft(`${preset.reason} (${formatCurrency(transaction?.amount || 0, currency)}${acctPiece}${timePiece})`);
+    }
   };
 
   const handleSaveEdit = async (e) => {
@@ -132,8 +196,9 @@ export default function TransactionRow({
       await onUpdateDetails(transaction, {
         title: cleanTitle,
         counterparty: cleanTitle,
+        category: categoryDraft || transaction?.category || 'other',
         reason: cleanReason,
-        ...(nameChanged && applyToAll ? { applyToAll: true, previousName } : {}),
+        ...(nameChanged && canApplyToAll && applyToAll ? { applyToAll: true, previousName } : {}),
       });
       setEditing(false);
       setShowSmsModal(false);
@@ -153,11 +218,12 @@ export default function TransactionRow({
         onMouseMove={handleMouseMove}
         onMouseUp={clearPressTimer}
         onMouseLeave={clearPressTimer}
+        onClick={handleRowClick}
         onContextMenu={(e) => {
           e.preventDefault();
-          openSmsModal();
+          openSmsModal(false);
         }}
-        title="Long press or right-click to view exact SMS"
+        title={isUnlabeled ? 'Tap to view details or edit label' : 'Long press or right-click to view exact SMS'}
         className={`select-none flex items-start gap-3 sm:gap-3.5 ${
           compact ? 'px-3 py-2.5 rounded-xl' : 'px-3.5 py-3.5 sm:px-5 sm:py-4'
         } hover:bg-gray-50/90 active:bg-gray-100/80 transition-colors cursor-pointer ${
@@ -265,7 +331,7 @@ export default function TransactionRow({
                     {displayName}
                   </h3>
                   <p className="text-xs text-gray-500">
-                    {isIncome ? '+' : ''}{formatCurrency(transaction.amount, currency)} · {railSource} · {formatDate(transaction.date)}
+                    {isIncome ? '+' : ''}{formatCurrency(transaction.amount, currency)} · {railSource} · {formatDate(transaction.date)}{formattedTime ? ` at ${formattedTime}` : ''}
                   </p>
                 </div>
               </div>
@@ -296,7 +362,7 @@ export default function TransactionRow({
                   </span>
                   <button
                     type="button"
-                    onClick={handleCopySms}
+                    onClick={() => handleCopyText(exactSmsText, 'Copied SMS text')}
                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700"
                   >
                     <Copy className="w-3 h-3" />
@@ -310,9 +376,19 @@ export default function TransactionRow({
             )}
 
             {transaction.upiRef && (
-              <p className="text-xs text-gray-500">
-                UTR / Ref No: <span className="font-mono font-semibold text-gray-800">{transaction.upiRef}</span>
-              </p>
+              <div className="flex items-center justify-between gap-2 text-xs text-gray-500 bg-gray-50 rounded-xl px-3 py-2 border border-gray-100">
+                <span className="truncate">
+                  UTR / Ref No: <span className="font-mono font-semibold text-gray-800">{transaction.upiRef}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(transaction.upiRef, 'Copied UPI Ref No — search in PhonePe/Bank app')}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 flex-shrink-0"
+                >
+                  <Copy className="w-3 h-3" />
+                  Copy Ref
+                </button>
+              </div>
             )}
 
             {!onUpdateDetails && (
@@ -348,21 +424,66 @@ export default function TransactionRow({
             )}
 
             {onUpdateDetails && editing && (
-              <form onSubmit={handleSaveEdit} className="space-y-2.5 pt-2 border-t border-gray-100">
+              <form onSubmit={handleSaveEdit} className="space-y-3 pt-2 border-t border-gray-100">
                 <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">
-                    Exact Person / Expense Name
-                  </label>
-                  <input
-                    type="text"
-                    className="input-field text-xs py-2"
-                    value={titleDraft}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    placeholder="e.g. Tharun Kumar Reddy, Dad, House Rent"
-                    autoFocus
-                  />
+                  <span className="block text-[11px] font-semibold text-gray-500 mb-1.5">
+                    Quick identify
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {presets.map((p) => {
+                      const active = titleDraft.trim().toLowerCase() === p.label.toLowerCase();
+                      return (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => applyPreset(p)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                            active
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-blue-50 hover:border-blue-200'
+                          }`}
+                        >
+                          <span>{p.icon}</span>
+                          <span>{p.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                {titleDraft.trim() &&
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">
+                      Who / What was this for?
+                    </label>
+                    <input
+                      type="text"
+                      className="input-field text-xs py-2"
+                      value={titleDraft}
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      placeholder="e.g. ATM Cash, Dad, Kiran, Bike Repair"
+                      autoFocus
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-gray-600 mb-0.5">
+                      Category
+                    </label>
+                    <select
+                      className="input-field text-xs py-2"
+                      value={categoryDraft}
+                      onChange={(e) => setCategoryDraft(e.target.value)}
+                    >
+                      {Object.entries(categoryOptions).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v.icon} {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {canApplyToAll &&
+                  titleDraft.trim() &&
                   titleDraft.trim().toLowerCase() !==
                     (transaction?.counterparty || transaction?.title || displayName || '').trim().toLowerCase() && (
                     <label className="flex items-start gap-2 text-[11px] text-gray-600 cursor-pointer select-none">
@@ -386,7 +507,7 @@ export default function TransactionRow({
                     className="input-field text-xs py-2"
                     value={reasonDraft}
                     onChange={(e) => setReasonDraft(e.target.value)}
-                    placeholder="Why was this debited?"
+                    placeholder="Why was this debited? (optional)"
                   />
                 </div>
                 <div className="flex gap-2">
@@ -402,7 +523,7 @@ export default function TransactionRow({
                     disabled={saving}
                     className="btn-primary flex-1 text-xs py-2"
                   >
-                    {saving ? 'Saving...' : 'Save'}
+                    {saving ? 'Saving...' : 'Save Label'}
                   </button>
                 </div>
               </form>

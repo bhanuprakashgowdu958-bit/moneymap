@@ -2,7 +2,8 @@ import { useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { useAuth } from '../context/AuthContext';
-import { subscribeToExpenses, subscribeToBudgets } from '../lib/firestore';
+import { subscribeToExpenses, subscribeToBudgets, updateExpense } from '../lib/firestore';
+import toast from 'react-hot-toast';
 import { CATEGORIES, formatCurrency } from '../lib/constants';
 import { buildBudgetAlert } from '../lib/budgetAlerts';
 import { findNameVariantGroups, isOpeningBalanceEntry, isReconciliationEntry, isSelfTransferEntry } from '../lib/balanceEngine';
@@ -367,6 +368,15 @@ export default function Dashboard() {
                   nameAliases={effectiveNameAliases}
                   compact
                   showDivider={idx < recent.length - 1}
+                  onUpdateDetails={
+                    user?.uid
+                      ? async (tx, patch) => {
+                          const { applyToAll: _ignored, previousName: _prev, ...txPatch } = patch || {};
+                          await updateExpense(user.uid, tx.id, txPatch);
+                          toast.success('Updated transaction details');
+                        }
+                      : undefined
+                  }
                 />
               ))}
             </div>

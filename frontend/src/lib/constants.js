@@ -196,6 +196,18 @@ export const formatDate = (date) => {
   });
 };
 
+export const formatTransactionTime = (date) => {
+  if (!date) return '';
+  const d = new Date(date);
+  if (Number.isNaN(d.getTime())) return '';
+  if (d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0) return '';
+  return d.toLocaleTimeString('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+};
+
 export const getMonthName = (month) => {
   return new Date(2000, month - 1).toLocaleString('en-IN', { month: 'long' });
 };
@@ -224,19 +236,106 @@ function collapseRepeatedPhrase(value) {
  * Normalizes a transaction (expense or income, including legacy webhook records)
  * into clean counterparty display metadata for UI rows.
  */
+export const CORRUPTED_FOOTER_TITLES = new Set([
+  'know more',
+  'learn more',
+  'read more',
+  'click here',
+  'tap here',
+  'more details',
+  'details',
+  'toll free',
+  'helpline',
+  'customer care',
+  'support',
+  'block card',
+  'report fraud',
+  'check balance',
+]);
+
+export const UNLABELED_PARTY_NAMES = new Set([
+  'bank debit expense',
+  'bank debit',
+  'bank credit',
+  'bank credit income',
+  'upi payment',
+  'upi transfer',
+  'upi money received',
+  'bank / upi credit',
+  'card payment',
+  'bank transfer',
+  'expense',
+  'income',
+  'other',
+  'unknown',
+  'unlabeled bank debit',
+  'unlabeled bank credit',
+  'unlabeled card debit',
+]);
+
+const KNOWN_CRYPTIC_DISPLAY_NAMES = {
+  iccl: { label: 'ICCL (Mutual Fund / SIP)', category: 'savings-investment' },
+  'indian clearing': { label: 'ICCL (Mutual Fund / SIP)', category: 'savings-investment' },
+  bsemf: { label: 'BSEMF (Mutual Fund / SIP)', category: 'savings-investment' },
+  bsemfd: { label: 'BSEMFD (Mutual Fund / SIP)', category: 'savings-investment' },
+  starmf: { label: 'BSE StarMF (Mutual Fund / SIP)', category: 'savings-investment' },
+  cams: { label: 'CAMS (Mutual Fund / SIP)', category: 'savings-investment' },
+  kfintech: { label: 'KFintech (Mutual Fund / SIP)', category: 'savings-investment' },
+  nsdl: { label: 'NSDL (Depository / Investment)', category: 'savings-investment' },
+  cdsl: { label: 'CDSL (Depository / Investment)', category: 'savings-investment' },
+};
+
 export function getTransactionDisplay(transaction, nameAliases = null) {
   const isIncome = transaction?.type === 'income';
   const isOpening = transaction?.category === 'opening-balance' || Boolean(transaction?.isOpeningBalance);
-  const cat = getCategoryMeta(transaction?.category, transaction?.type);
   const paymentMeta = PAYMENT_METHODS.find((p) => p.value === transaction?.paymentMethod) || PAYMENT_METHODS[0];
+  const formattedTime = !isOpening ? formatTransactionTime(transaction?.date) : '';
 
   let rawName = collapseRepeatedPhrase(transaction?.counterparty || transaction?.title || '');
   if (isIncome && !isOpening) {
     rawName = collapseRepeatedPhrase(rawName.replace(/^from\s+/i, '').trim());
   }
   rawName = rawName.replace(/\bPg\b/g, 'PG');
+  const lowerTrimmed = rawName.trim().toLowerCase();
+  const isCorruptedFooterTitle = CORRUPTED_FOOTER_TITLES.has(lowerTrimmed);
+
+  let effectiveCategory =
+    isCorruptedFooterTitle && transaction?.category === 'transport'
+      ? 'other'
+      : transaction?.category;
+
+  const crypticMeta = KNOWN_CRYPTIC_DISPLAY_NAMES[lowerTrimmed];
+  if (crypticMeta && !isOpening) {
+    rawName = crypticMeta.label;
+    if (!effectiveCategory || effectiveCategory === 'other') {
+      effectiveCategory = crypticMeta.category;
+    }
+  }
+
+  const isExplicitlyUnlabeled =
+    !isOpening &&
+    !/^self\s+transfer/i.test(rawName) &&
+    (isCorruptedFooterTitle ||
+      UNLABELED_PARTY_NAMES.has(lowerTrimmed) ||
+      !rawName ||
+      ['you', 'your', 'yours'].includes(lowerTrimmed));
+
+  const cat = getCategoryMeta(effectiveCategory, transaction?.type);
+
+  if (isExplicitlyUnlabeled) {
+    if (isIncome) {
+      rawName = 'Bank / UPI Credit';
+    } else if (transaction?.paymentMethod === 'card') {
+      rawName = 'Card Payment';
+    } else if (transaction?.paymentMethod === 'netbanking') {
+      rawName = 'Bank Transfer';
+    } else {
+      rawName = 'UPI Transfer';
+    }
+  }
+
   const originalName = rawName;
-  if (nameAliases && !isOpening && !/^self\s+transfer/i.test(rawName)) {
+  if (nameAliases && !isOpening && !isExplicitlyUnlabeled && !/^self\s+transfer/i.test(rawName)) {
     const vpaKey = String(transaction?.vpa || '').trim().toLowerCase();
     const rawKey = rawName.trim().toLowerCase();
     const aliased = (vpaKey && nameAliases[vpaKey]) || (rawKey && nameAliases[rawKey]);
@@ -244,25 +343,43 @@ export function getTransactionDisplay(transaction, nameAliases = null) {
       rawName = aliased.replace(/\bPg\b/g, 'PG');
     }
   }
-  if (!rawName || ['you', 'your', 'yours'].includes(rawName.toLowerCase())) {
-    rawName = cat?.label || (isIncome ? 'UPI Transfer' : 'Expense');
-  }
 
   const wasAliased = Boolean(originalName && rawName && originalName !== rawName);
+  const staleReason =
+    isCorruptedFooterTitle ||
+    isExplicitlyUnlabeled ||
+    (crypticMeta && (!transaction?.reason || /^paid\s+.*to\s+(?:iccl|indian clearing|bsemfd?|starmf|cams|kfintech|nsdl|cdsl)\b/i.test(transaction.reason))) ||
+    (transaction?.reason && /\b(?:know more|toll free|click here|tap here|recipient name was not included|recipient name not in bank alert|omitted payee)\b/i.test(transaction.reason));
   return {
     isIncome,
     isOpening,
+    isUnlabeled: isExplicitlyUnlabeled,
+    formattedTime,
     cat,
     paymentMeta,
-    directionLabel: isOpening ? 'Starting Balance' : (isIncome ? 'Received from' : 'Paid to'),
+    directionLabel: isOpening
+      ? 'Starting Balance'
+      : isExplicitlyUnlabeled
+        ? (isIncome
+            ? 'Received via'
+            : transaction?.paymentMethod === 'card'
+              ? 'Card Spend'
+              : transaction?.paymentMethod === 'netbanking'
+                ? 'Bank Transfer'
+                : 'Sent via UPI')
+        : (isIncome ? 'Received from' : 'Paid to'),
     railLabel: isOpening ? 'Account' : (isIncome ? 'Credited to' : 'Debited from'),
     railSource: transaction?.accountHint || (isOpening ? 'Bank / UPI' : paymentMeta.label),
     displayName: rawName,
     reason: buildReadableTransactionReason(
-      wasAliased ? { ...transaction, reason: '' } : transaction,
+      wasAliased || staleReason
+        ? { ...transaction, category: effectiveCategory, reason: '' }
+        : transaction,
       {
         isIncome,
         isOpening,
+        isUnlabeled: isExplicitlyUnlabeled,
+        formattedTime,
         cat,
         paymentMeta,
         displayName: rawName,
@@ -271,13 +388,17 @@ export function getTransactionDisplay(transaction, nameAliases = null) {
   };
 }
 
-function buildReadableTransactionReason(tx, { isIncome, isOpening, cat, paymentMeta, displayName }) {
+function buildReadableTransactionReason(
+  tx,
+  { isIncome, isOpening, isUnlabeled = false, formattedTime = '', cat, paymentMeta, displayName }
+) {
   if (tx?.reason && String(tx.reason).trim()) {
     return String(tx.reason).trim();
   }
   const amtText = formatCurrency(tx?.amount || 0);
   const rail = paymentMeta?.label || 'UPI';
   const acct = tx?.accountHint || '';
+  const timeClause = formattedTime ? ` at ${formattedTime}` : '';
   const refSuffix = tx?.upiRef ? ` · Ref ${tx.upiRef}` : '';
 
   if (isOpening) {
@@ -288,35 +409,28 @@ function buildReadableTransactionReason(tx, { isIncome, isOpening, cat, paymentM
   }
 
   const lowerName = String(displayName || '').toLowerCase();
-  const isGeneric = [
-    'bank debit expense',
-    'bank debit',
-    'bank credit',
-    'upi money received',
-    'upi payment',
-    'expense',
-    'income',
-    'other',
-  ].includes(lowerName);
+  const isGeneric =
+    isUnlabeled ||
+    UNLABELED_PARTY_NAMES.has(lowerName);
 
   if (isIncome) {
     if (tx?.category === 'salary') {
-      return `Salary credited: ${amtText}${acct ? ` into ${acct}` : ''}${refSuffix}`;
+      return `Salary credited: ${amtText}${acct ? ` into ${acct}` : ''}${timeClause}${refSuffix}`;
     }
     if (tx?.category === 'refund-cashback') {
-      return `Refund / cashback of ${amtText} credited${acct ? ` into ${acct}` : ''}${refSuffix}`;
+      return `Refund / cashback of ${amtText} credited${acct ? ` into ${acct}` : ''}${timeClause}${refSuffix}`;
     }
     if (tx?.category === 'investment-returns') {
-      return `Interest / return of ${amtText} credited${acct ? ` into ${acct}` : ''}${refSuffix}`;
+      return `Interest / return of ${amtText} credited${acct ? ` into ${acct}` : ''}${timeClause}${refSuffix}`;
     }
     return isGeneric
-      ? `Money credited: ${amtText}${acct ? ` into ${acct}` : ''} via ${rail}${refSuffix}`
-      : `Received ${amtText} from ${displayName} via ${rail}${acct ? ` into ${acct}` : ''}${refSuffix}`;
+      ? `${amtText} credited${acct ? ` to ${acct}` : ''}${timeClause} via ${rail}${refSuffix}`
+      : `Received ${amtText} from ${displayName} via ${rail}${acct ? ` into ${acct}` : ''}${timeClause}${refSuffix}`;
   }
 
   if (isGeneric) {
-    return `Bank debit of ${amtText}${acct ? ` from ${acct}` : ''} via ${rail}${refSuffix || ' (recipient name was not included in alert)'}`;
+    return `${amtText} paid via ${rail}${acct ? ` from ${acct}` : ''}${timeClause}${refSuffix}`;
   }
   const catHint = cat?.label && tx?.category !== 'other' ? ` (${cat.label})` : '';
-  return `Paid ${amtText} to ${displayName}${catHint} via ${rail}${acct ? ` from ${acct}` : ''}${refSuffix}`;
+  return `Paid ${amtText} to ${displayName}${catHint} via ${rail}${acct ? ` from ${acct}` : ''}${timeClause}${refSuffix}`;
 }

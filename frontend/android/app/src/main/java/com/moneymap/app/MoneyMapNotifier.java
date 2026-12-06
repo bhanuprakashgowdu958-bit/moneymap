@@ -12,7 +12,9 @@ public final class MoneyMapNotifier {
     public static final String CHANNEL_ALERTS = "moneymap_budget_alerts";
     public static final String CHANNEL_GUARD_SERVICE = "moneymap_guard_service";
     public static final String CHANNEL_UPDATES = "moneymap_app_updates";
+    public static final String CHANNEL_UNLABELED = "moneymap_unlabeled_tx";
     private static final int UPDATE_NOTIFICATION_ID = 7701;
+    private static final int UNLABELED_NOTIFICATION_BASE = 8800;
 
     private MoneyMapNotifier() {}
 
@@ -45,6 +47,14 @@ public final class MoneyMapNotifier {
         );
         updatesChannel.setDescription("Notifications when MoneyMap finishes updating");
         nm.createNotificationChannel(updatesChannel);
+
+        NotificationChannel unlabeledChannel = new NotificationChannel(
+            CHANNEL_UNLABELED,
+            "Transaction Identify Prompts",
+            NotificationManager.IMPORTANCE_DEFAULT
+        );
+        unlabeledChannel.setDescription("Quick prompt when a bank SMS omits who you paid so you can label it right away");
+        nm.createNotificationChannel(unlabeledChannel);
     }
 
     public static void showBudgetAlert(Context context, String title, String message, int notificationId) {
@@ -100,6 +110,61 @@ public final class MoneyMapNotifier {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(UPDATE_NOTIFICATION_ID, builder.build());
+        }
+    }
+
+    public static int computeUnlabeledPromptId(double amount, String accountHint) {
+        String key = String.valueOf(Math.round(amount * 100.0));
+        return UNLABELED_NOTIFICATION_BASE + Math.abs(key.hashCode() % 1000);
+    }
+
+    public static void showIdentifyTransactionPrompt(
+        Context context,
+        double amount,
+        String accountHint,
+        String subtitleHint
+    ) {
+        if (context == null || amount <= 0) return;
+        ensureChannels(context);
+
+        int notifId = computeUnlabeledPromptId(amount, accountHint);
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(context, notifId, intent, flags);
+
+        String formattedAmt = (amount == Math.floor(amount))
+            ? String.valueOf((long) amount)
+            : String.format(java.util.Locale.ENGLISH, "%.2f", amount);
+        String acctPart = (accountHint != null && !accountHint.isEmpty()) ? " (" + accountHint + ")" : "";
+        String title = "₹" + formattedAmt + " spent" + acctPart + " — What was this for?";
+        String body = (subtitleHint != null && !subtitleHint.isEmpty())
+            ? subtitleHint
+            : "Bank SMS omitted merchant name. Tap to label (ATM Cash / Friend / Food / Shopping).";
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_UNLABELED)
+            .setSmallIcon(android.R.drawable.ic_menu_edit)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent);
+
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.notify(notifId, builder.build());
+        }
+    }
+
+    public static void cancelIdentifyTransactionPrompt(Context context, double amount, String accountHint) {
+        if (context == null || amount <= 0) return;
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.cancel(computeUnlabeledPromptId(amount, accountHint));
         }
     }
 }

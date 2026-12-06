@@ -1,5 +1,7 @@
 // Shared ledger balance engine:
 // Guarantees Opening Balance + Received - Spent === Available Balance across all bank/UPI accounts.
+import { CORRUPTED_FOOTER_TITLES, UNLABELED_PARTY_NAMES } from './constants.js';
+import { parseExpenseText } from './smsParser.js';
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -662,4 +664,248 @@ export function findNameVariantGroups(
   }
 
   return { groups, autoAliasMap };
+}
+
+/**
+ * Finds historical transactions corrupted by bank-SMS disclaimers ("Know More", "Toll Free",
+ * etc. with false "transport" category) and computes clean repair patches.
+ */
+export function findCorruptedLegacyEntries(allTransactions = []) {
+  const repairs = [];
+  for (const tx of allTransactions || []) {
+    if (!tx || !tx.id) continue;
+    if (isOpeningBalanceEntry(tx) || isReconciliationEntry(tx) || isSelfTransferEntry(tx)) continue;
+
+    const titleNorm = String(tx.title || '').trim().toLowerCase();
+    const cpNorm = String(tx.counterparty || '').trim().toLowerCase();
+    const isCorruptedTitle =
+      CORRUPTED_FOOTER_TITLES.has(titleNorm) || CORRUPTED_FOOTER_TITLES.has(cpNorm);
+    if (!isCorruptedTitle) continue;
+
+    const rawText = String(tx.rawSms || tx.rawAlert || '').trim();
+    const reparsed = rawText ? parseExpenseText(rawText) : null;
+    const isIncome = tx.type === 'income';
+    const defaultTitle = isIncome ? 'Bank Credit' : 'Bank Debit Expense';
+
+    const reparsedTitleNorm = String(reparsed?.title || '').trim().toLowerCase();
+    const cleanTitle =
+      reparsed?.title && !CORRUPTED_FOOTER_TITLES.has(reparsedTitleNorm)
+        ? reparsed.title
+        : defaultTitle;
+    const cleanCounterparty =
+      reparsed?.counterparty &&
+      !CORRUPTED_FOOTER_TITLES.has(String(reparsed.counterparty).trim().toLowerCase())
+        ? reparsed.counterparty
+        : '';
+    const cleanCategory =
+      reparsed?.category || (tx.category === 'transport' ? 'other' : tx.category || 'other');
+    const cleanReason =
+      reparsed?.reason && !/\b(?:know more|toll free|click here|tap here)\b/i.test(reparsed.reason)
+        ? reparsed.reason
+        : '';
+
+    repairs.push({
+      id: tx.id,
+      patch: {
+        title: cleanTitle,
+        counterparty: cleanCounterparty,
+        category: cleanCategory,
+        reason: cleanReason,
+      },
+    });
+  }
+  return repairs;
+}
+
+const SIP_ANCHOR_NAME_RE =
+  /\b(?:iccl|indian\s+clearing|bsemfd?|starmf|mutual\s*fund|sip|cams|kfintech|zerodha|groww|coin|kuvera|et\s*money|etmoney|indmoney|paytm\s*money)\b/i;
+
+function toLocalDayKey(dateVal) {
+  const d = new Date(dateVal);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function isUnlabeledTransactionRecord(tx) {
+  if (!tx) return false;
+  const titleNorm = String(tx.title || '').trim().toLowerCase();
+  const cpNorm = String(tx.counterparty || '').trim().toLowerCase();
+  const effective = cpNorm || titleNorm;
+  return (
+    !effective ||
+    UNLABELED_PARTY_NAMES.has(effective) ||
+    CORRUPTED_FOOTER_TITLES.has(effective)
+  );
+}
+
+/**
+ * Automatically infers labels & categories for unlabeled bank debits using ONLY on-device /
+ * ledger context (no email required):
+ * 1) Same-morning investment/SIP clearing batch with a known anchor (e.g. ICCL / BSEMF / Coin)
+ * 2) SMS / alert mandate & recharge clues (NACH / ACH / AutoPay / Prepaid)
+ * 3) Unambiguous recurring exact-amount matches across months
+ */
+export function findSmartLabelInferences(allTransactions = []) {
+  const sipAnchorDays = new Map();
+  const recurringBuckets = new Map();
+
+  for (const tx of allTransactions || []) {
+    if (!tx || !tx.id) continue;
+    if (isOpeningBalanceEntry(tx) || isReconciliationEntry(tx) || isSelfTransferEntry(tx)) continue;
+
+    const amt = Number(tx.amount);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+
+    const acct = canonicalAccountKey(tx.accountHint);
+    const label = String(tx.counterparty || tx.title || '').trim();
+    const labelNorm = label.toLowerCase();
+    const dayKey = toLocalDayKey(tx.date);
+
+    const isSipAnchor =
+      tx.type !== 'income' &&
+      (tx.category === 'savings-investment' || SIP_ANCHOR_NAME_RE.test(label));
+    if (isSipAnchor && dayKey) {
+      if (!sipAnchorDays.has(dayKey)) sipAnchorDays.set(dayKey, new Set());
+      sipAnchorDays.get(dayKey).add(acct);
+    }
+
+    if (!isUnlabeledTransactionRecord(tx) && label) {
+      const bucketKey = `${tx.type || 'expense'}::${acct}::${Math.round(amt * 100)}`;
+      if (!recurringBuckets.has(bucketKey)) {
+        recurringBuckets.set(bucketKey, new Map());
+      }
+      const variants = recurringBuckets.get(bucketKey);
+      if (!variants.has(labelNorm)) {
+        variants.set(labelNorm, {
+          title: label,
+          category: tx.category || 'other',
+          count: 0,
+          hasContact: false,
+          daysOfMonth: [],
+        });
+      }
+      const entry = variants.get(labelNorm);
+      entry.count += 1;
+      if (tx.isContact) entry.hasContact = true;
+      const d = new Date(tx.date);
+      if (!Number.isNaN(d.getTime())) entry.daysOfMonth.push(d.getDate());
+    }
+  }
+
+  const inferences = [];
+
+  for (const tx of allTransactions || []) {
+    if (!tx || !tx.id || tx.isAutoInferred) continue;
+    if (isOpeningBalanceEntry(tx) || isReconciliationEntry(tx) || isSelfTransferEntry(tx)) continue;
+    if (!isUnlabeledTransactionRecord(tx)) continue;
+
+    const amt = Number(tx.amount);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+
+    const d = new Date(tx.date);
+    const validDate = !Number.isNaN(d.getTime());
+    const minsOfDay = validDate ? d.getHours() * 60 + d.getMinutes() : -1;
+    const dayKey = validDate ? toLocalDayKey(d) : '';
+    const acct = canonicalAccountKey(tx.accountHint);
+    const acctLabel = acct !== UNASSIGNED_ACCOUNT_KEY ? ` from ${acct}` : '';
+    const timeStr =
+      validDate && (d.getHours() !== 0 || d.getMinutes() !== 0)
+        ? ` at ${d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })}`
+        : '';
+    const amtStr = `₹${amt.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+    // 1. Same-morning Investment / SIP clearing batch alongside a confirmed SIP anchor (8:00 AM – 11:30 AM)
+    const dayAnchors = dayKey ? sipAnchorDays.get(dayKey) : null;
+    const hasSameDaySipAnchor = Boolean(
+      dayAnchors && (dayAnchors.has(acct) || dayAnchors.has(UNASSIGNED_ACCOUNT_KEY) || acct === UNASSIGNED_ACCOUNT_KEY)
+    );
+    if (
+      tx.type !== 'income' &&
+      hasSameDaySipAnchor &&
+      minsOfDay >= 8 * 60 &&
+      minsOfDay <= 11 * 60 + 30 &&
+      amt >= 500 &&
+      amt % 100 === 0
+    ) {
+      inferences.push({
+        id: tx.id,
+        patch: {
+          title: 'Mutual Fund / SIP',
+          counterparty: 'Mutual Fund / SIP',
+          category: 'savings-investment',
+          isAutoInferred: true,
+          reason: `${amtStr} debited${acctLabel}${timeStr} · Auto-detected Mutual Fund / SIP (same-morning investment batch)`,
+        },
+      });
+      continue;
+    }
+
+    // 2. Mandate / NACH / Recharge keywords preserved inside stored rawSms / rawAlert
+    const rawText = String(tx.rawSms || tx.rawAlert || '');
+    if (tx.type !== 'income' && rawText) {
+      if (/\b(?:nach|ach|e-?mandate|mandate|standing\s*instruction|autopay)\b/i.test(rawText)) {
+        const looksSipWindow =
+          validDate && d.getDate() <= 15 && minsOfDay >= 8 * 60 && minsOfDay <= 11 * 60 + 30 && amt >= 500 && amt % 100 === 0;
+        const inferredCat = looksSipWindow
+          ? 'savings-investment'
+          : amt <= 1500
+            ? 'subscriptions'
+            : 'other';
+        const inferredTitle = looksSipWindow ? 'Mutual Fund / SIP' : 'Auto-Debit / Mandate';
+        inferences.push({
+          id: tx.id,
+          patch: {
+            title: inferredTitle,
+            counterparty: inferredTitle,
+            category: inferredCat,
+            isAutoInferred: true,
+            reason: `${amtStr} auto-debited${acctLabel}${timeStr} · Matched NACH / Mandate alert`,
+          },
+        });
+        continue;
+      }
+      if (/\b(?:recharge|prepaid|dth|jio|airtel|vodafone|bsnl|tata\s*play)\b/i.test(rawText)) {
+        inferences.push({
+          id: tx.id,
+          patch: {
+            title: 'Mobile / DTH Recharge',
+            counterparty: 'Mobile / DTH Recharge',
+            category: 'subscriptions',
+            isAutoInferred: true,
+            reason: `${amtStr} recharge${acctLabel}${timeStr}`,
+          },
+        });
+        continue;
+      }
+    }
+
+    // 3. Unambiguous recurring exact-amount match on the same account & day-of-month window
+    const bucketKey = `${tx.type || 'expense'}::${acct}::${Math.round(amt * 100)}`;
+    const variants = recurringBuckets.get(bucketKey);
+    if (variants && variants.size === 1 && validDate) {
+      const candidate = Array.from(variants.values())[0];
+      const dom = d.getDate();
+      const closeDayOfMonth = candidate.daysOfMonth.some((otherDom) => {
+        const diff = Math.abs(otherDom - dom);
+        return diff <= 3 || diff >= 27;
+      });
+      if (
+        closeDayOfMonth &&
+        (candidate.category === 'savings-investment' || candidate.hasContact || candidate.count >= 2)
+      ) {
+        inferences.push({
+          id: tx.id,
+          patch: {
+            title: candidate.title,
+            counterparty: candidate.title,
+            category: candidate.category,
+            isAutoInferred: true,
+            reason: `${amtStr} debited${acctLabel}${timeStr} · Auto-matched recurring ${candidate.title}`,
+          },
+        });
+      }
+    }
+  }
+
+  return inferences;
 }

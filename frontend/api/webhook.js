@@ -56,6 +56,12 @@ const CATEGORY_KEYWORDS = {
     'act fibernet', 'bbps', 'bharat billpay', 'billdesk', 'rent', 'maintenance',
   ],
   education: ['coursera', 'udemy', 'unacademy', 'byju', 'school', 'college', 'tuition', 'books'],
+  'savings-investment': [
+    'iccl', 'indian clearing', 'bsemf', 'bsemfd', 'bse star', 'starmf', 'cams', 'kfintech',
+    'karvy', 'mfu', 'mf utility', 'zerodha', 'coin', 'groww', 'upstox', 'angel one',
+    'kuvera', 'et money', 'etmoney', 'indmoney', 'paytm money', 'mutual fund', 'sip',
+    'parag parikh', 'ppfas', 'mirae', 'motilal', 'sbi mf', 'hdfc mf', 'icici pru',
+  ],
 };
 
 const INVALID_PARTY_EXACT = new Set([
@@ -521,6 +527,9 @@ function inferFallbackExpenseTitle(coreText) {
     }
     return { title: `UPI (${vpa})`, vpa };
   }
+  if (/\b(?:iccl|indian\s+clearing|bsemfd?|bse\s*star|starmf|cams|kfintech|mutual\s*fund|sip)\b/i.test(lower)) {
+    return { title: 'Mutual Fund / SIP', vpa: '' };
+  }
   if (/\b(?:atm\s*(?:wdl|withdrawal|cash)?|cash\s*withdrawal)\b/i.test(lower)) {
     return { title: 'ATM Cash Withdrawal', vpa: '' };
   }
@@ -675,6 +684,18 @@ function extractExpenseDetails(text, meta = {}) {
   const counterparty = extractPartyWithMeta(coreText, EXPENSE_RECIPIENT_PATTERNS, coreMeta);
   const fallback = counterparty ? { title: counterparty, vpa: '' } : inferFallbackExpenseTitle(coreText);
   let title = fallback.title;
+  let expandedCounterparty = counterparty;
+
+  if (/^(?:iccl|indian\s+clearing(?:\s+corp(?:oration)?)?)$/i.test(String(title || '').trim())) {
+    title = 'ICCL (Mutual Fund / SIP)';
+    expandedCounterparty = title;
+  } else if (/^(?:bsemf|bsemfd|starmf|bse\s*starmf|cams|kfintech)$/i.test(String(title || '').trim())) {
+    title = `${String(title).trim().toUpperCase()} (Mutual Fund / SIP)`;
+    expandedCounterparty = title;
+  } else if (/^(?:nsdl|cdsl)$/i.test(String(title || '').trim())) {
+    title = `${title.toUpperCase()} (Investment)`;
+    expandedCounterparty = title;
+  }
 
   const lower = `${coreText} ${title}`.toLowerCase();
   let category = 'other';
@@ -691,7 +712,7 @@ function extractExpenseDetails(text, meta = {}) {
 
   return {
     title,
-    counterparty: counterparty || (title !== 'Bank Debit Expense' ? title : ''),
+    counterparty: expandedCounterparty || (title !== 'Bank Debit Expense' ? title : ''),
     vpa: fallback.vpa || '',
     category,
   };
@@ -1607,6 +1628,116 @@ async function reconcileAccountBalance(uid, leg, nowIso, { allowEmptyLedger = fa
   }
 }
 
+const ENRICHMENT_APP_CATALOG = {
+  'com.zerodha.coin': { title: 'Zerodha Coin (Mutual Fund / SIP)', category: 'savings-investment' },
+  'in.indmoney': { title: 'INDmoney (Mutual Fund / SIP)', category: 'savings-investment' },
+  'com.etmoney': { title: 'ET Money (Mutual Fund / SIP)', category: 'savings-investment' },
+  'com.paytmmoney': { title: 'Paytm Money (Mutual Fund / SIP)', category: 'savings-investment' },
+  'com.kuvera.app': { title: 'Kuvera (Mutual Fund / SIP)', category: 'savings-investment' },
+  'com.msf.angelmobile': { title: 'Angel One (Mutual Fund / SIP)', category: 'savings-investment' },
+  'com.upstox.app': { title: 'Upstox (Investment / SIP)', category: 'savings-investment' },
+  'com.nextbillion.groww': { title: 'Groww (Mutual Fund / SIP)', category: 'savings-investment' },
+  'in.swiggy.android': { title: 'Swiggy', category: 'food-delivery' },
+  'com.application.zomato': { title: 'Zomato', category: 'food-delivery' },
+  'com.grofers.customerapp': { title: 'Blinkit', category: 'groceries' },
+  'com.zepto.consumerapp': { title: 'Zepto', category: 'groceries' },
+  'com.zeptoconsumerapp': { title: 'Zepto', category: 'groceries' },
+  'com.flipkart.android': { title: 'Flipkart', category: 'shopping' },
+  'com.ubercab': { title: 'Uber', category: 'transport' },
+  'com.olacabs.customer': { title: 'Ola', category: 'transport' },
+  'com.rapido.passenger': { title: 'Rapido', category: 'transport' },
+  'cris.org.in.prs.ima': { title: 'IRCTC', category: 'transport' },
+};
+
+async function enrichTransactionFromAppNotification(uid, { text, sourcePackage, occurredAt }) {
+  const pkg = String(sourcePackage || '').toLowerCase();
+  const appMeta = ENRICHMENT_APP_CATALOG[pkg];
+  if (!appMeta || !text) {
+    return { enriched: false, reason: 'Unsupported enrichment source' };
+  }
+
+  const amtMatch =
+    String(text).match(/(?:rs\.?|inr|₹)\s*[:\-]?\s*([0-9,]+(?:\.[0-9]{1,2})?)/i) ||
+    String(text).match(/\b([0-9,]+(?:\.[0-9]{1,2})?)\s*(?:rs\.?|rupees|inr)\b/i);
+  const amount = amtMatch?.[1] ? parseFloat(amtMatch[1].replace(/,/g, '')) : NaN;
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { enriched: false, reason: 'No amount in app notification' };
+  }
+
+  const docs = await fetchRecentExpenseDocs(uid, 60).catch(() => null);
+  if (!Array.isArray(docs) || docs.length === 0) {
+    return { enriched: false, reason: 'No recent transactions to enrich' };
+  }
+
+  const targetMs = new Date(resolveOccurredAtIso(occurredAt)).getTime();
+  const matched = docs.find((d) => {
+    const f = d.fields || {};
+    if (f.type?.stringValue === 'income') return false;
+    const docAmt = Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0);
+    if (Math.abs(docAmt - amount) >= 0.01) return false;
+    const docMs = new Date(f.date?.timestampValue || f.createdAt?.timestampValue || 0).getTime();
+    if (Number.isNaN(docMs) || Math.abs(targetMs - docMs) > 900_000) return false;
+    const docTitle = String(f.counterparty?.stringValue || f.title?.stringValue || '').trim();
+    return !docTitle || isGenericParty(docTitle);
+  });
+
+  if (!matched?.name) {
+    return { enriched: false, reason: 'No matching unlabeled bank debit within 15m' };
+  }
+
+  const f = matched.fields || {};
+  const existingAcct = String(f.accountHint?.stringValue || '').trim();
+  const existingRef = String(f.upiRef?.stringValue || '').trim();
+  const existingCat = String(f.category?.stringValue || '').trim();
+  const reason = buildTransactionReason({
+    type: 'expense',
+    amount,
+    title: appMeta.title,
+    counterparty: appMeta.title,
+    category: appMeta.category,
+    upiRef: existingRef,
+    accountHint: existingAcct,
+    paymentMethod: f.paymentMethod?.stringValue || 'upi',
+    sourcePackage: pkg,
+  });
+
+  const nowIso = new Date().toISOString();
+  const patchFields = {
+    title: { stringValue: appMeta.title },
+    counterparty: { stringValue: appMeta.title },
+    reason: { stringValue: reason },
+    updatedAt: { timestampValue: nowIso },
+  };
+  const fieldPaths = ['title', 'counterparty', 'reason', 'updatedAt'];
+  if (!existingCat || existingCat === 'other') {
+    patchFields.category = { stringValue: appMeta.category };
+    fieldPaths.push('category');
+  }
+  const snippet = cleanAlertSnippet(text);
+  if (snippet && !f.rawAlert?.stringValue) {
+    patchFields.rawAlert = { stringValue: snippet };
+    fieldPaths.push('rawAlert');
+  }
+
+  const maskParams = fieldPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
+  await fetch(
+    `https://firestore.googleapis.com/v1/${matched.name}?${maskParams}&key=${FIREBASE_API_KEY}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: patchFields }),
+    }
+  ).catch(() => {});
+
+  return {
+    enriched: true,
+    amount,
+    accountHint: existingAcct,
+    title: appMeta.title,
+    category: appMeta.category,
+  };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -1629,6 +1760,7 @@ export default async function handler(req, res) {
   let notificationText = '';
   let sourcePackage = '';
   let contactName = '';
+  let enrichmentOnly = false;
   let occurredAt = null;
   if (typeof req.body === 'string') {
     smsText = req.body;
@@ -1638,6 +1770,7 @@ export default async function handler(req, res) {
     notificationText = req.body.notificationText || '';
     sourcePackage = req.body.sourcePackage || '';
     contactName = req.body.contactName || '';
+    enrichmentOnly = Boolean(req.body.enrichmentOnly);
     occurredAt = req.body.occurredAt ?? null;
     if (!smsText && (notificationTitle || notificationText)) {
       smsText = `${notificationTitle} ${notificationText}`.trim();
@@ -1646,6 +1779,35 @@ export default async function handler(req, res) {
 
   if (!smsText.trim()) {
     return res.status(400).json({ error: 'Empty SMS/notification text.' });
+  }
+
+  if (enrichmentOnly) {
+    try {
+      const enrichRes = await enrichTransactionFromAppNotification(uid, {
+        text: smsText,
+        notificationTitle,
+        notificationText,
+        sourcePackage,
+        occurredAt,
+      });
+      return res.status(200).json({
+        success: true,
+        ignored: true,
+        deduplicated: true,
+        enriched: Boolean(enrichRes.enriched),
+        merged: Boolean(enrichRes.enriched),
+        ...(enrichRes.enriched
+          ? {
+              mergedHasLabel: true,
+              amount: enrichRes.amount,
+              accountHint: enrichRes.accountHint || '',
+            }
+          : {}),
+        reason: enrichRes.reason || (enrichRes.enriched ? `Enriched as ${enrichRes.title}` : 'Skipped enrichment'),
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || 'Failed to process app enrichment' });
+    }
   }
 
   try {
@@ -1702,11 +1864,19 @@ export default async function handler(req, res) {
     }
 
     if (savedCount === 0) {
+      const mergedLeg = resolvedLegs[0] || legsToProcess[0];
+      const mergedHasLabel = Boolean(
+        mergedLeg &&
+        !isGenericParty(mergedLeg.title) &&
+        mergedLeg.counterparty &&
+        !isGenericParty(mergedLeg.counterparty)
+      );
       return res.status(200).json({
         success: true,
         ignored: true,
         deduplicated: true,
         merged: mergedAny,
+        ...(mergedAny ? { mergedHasLabel, amount: mergedLeg?.amount, accountHint: mergedLeg?.accountHint || '' } : {}),
         reason: lastReason || 'Duplicate transaction within 3 minutes ignored',
       });
     }
@@ -1731,6 +1901,9 @@ export default async function handler(req, res) {
     }
 
     const summaryLeg = resolvedLegs[0] || legsToProcess[0];
+    const isUnlabeled =
+      summaryLeg.type === 'expense' &&
+      (isGenericParty(summaryLeg.title) || !summaryLeg.counterparty || isGenericParty(summaryLeg.counterparty));
     return res.status(200).json({
       success: true,
       legsSaved: savedCount,
@@ -1742,6 +1915,7 @@ export default async function handler(req, res) {
         amount: summaryLeg.amount,
         category: summaryLeg.category,
         paymentMethod: summaryLeg.paymentMethod,
+        isUnlabeled,
         reason: summaryLeg.reason || '',
         rawAlert: summaryLeg.rawAlert || '',
         rawSms: summaryLeg.rawSms || '',

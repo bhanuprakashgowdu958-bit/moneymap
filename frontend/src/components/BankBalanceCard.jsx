@@ -6,13 +6,19 @@ import { formatCurrency } from '../lib/constants';
 import {
   buildBalanceSyncTransaction,
   computeAccountBalances,
+  findCorruptedLegacyEntries,
   findDuplicateTransactionPairs,
+  findSmartLabelInferences,
   UNASSIGNED_ACCOUNT_KEY,
 } from '../lib/balanceEngine';
 
 const HIDE_BALANCE_KEY = 'moneymap_hide_balance';
 const processedDuplicateKeys = new Set();
 const inFlightUsers = new Map();
+const repairedLegacyKeys = new Set();
+const inFlightRepairs = new Map();
+const inferredLabelKeys = new Set();
+const inFlightInferences = new Map();
 
 function readHiddenPref() {
   try {
@@ -144,6 +150,100 @@ export default function BankBalanceCard({
       cancelled = true;
     };
   }, [uid, duplicatePairs, currency]);
+
+  const corruptedEntries = useMemo(
+    () => findCorruptedLegacyEntries(allTransactions),
+    [allTransactions]
+  );
+
+  // Automatically clean historical corrupted bank-SMS footer records ("Know More" / false "Transport")
+  useEffect(() => {
+    if (!uid || corruptedEntries.length === 0 || inFlightRepairs.get(uid)) return;
+
+    const pending = corruptedEntries.filter(
+      (entry) => entry?.id && !repairedLegacyKeys.has(`${uid}:${entry.id}`)
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    pending.forEach((entry) => repairedLegacyKeys.add(`${uid}:${entry.id}`));
+    inFlightRepairs.set(uid, true);
+
+    const runAutoRepair = async () => {
+      let repairedCount = 0;
+      try {
+        for (const entry of pending) {
+          await updateExpense(uid, entry.id, entry.patch);
+          repairedCount += 1;
+        }
+        if (repairedCount > 0 && !cancelled) {
+          toast.success(
+            repairedCount === 1
+              ? 'Fixed 1 mislabeled bank SMS entry'
+              : `Fixed ${repairedCount} mislabeled bank SMS entries`
+          );
+        }
+      } catch {
+        pending.forEach((entry) => {
+          if (entry?.id) repairedLegacyKeys.delete(`${uid}:${entry.id}`);
+        });
+      } finally {
+        inFlightRepairs.delete(uid);
+      }
+    };
+
+    runAutoRepair();
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, corruptedEntries]);
+
+  const smartInferences = useMemo(
+    () => findSmartLabelInferences(allTransactions),
+    [allTransactions]
+  );
+
+  // Automatically identify unlabeled debits using on-device SIP clusters, mandates & recurring history
+  useEffect(() => {
+    if (!uid || smartInferences.length === 0 || inFlightInferences.get(uid)) return;
+
+    const pending = smartInferences.filter(
+      (entry) => entry?.id && !inferredLabelKeys.has(`${uid}:${entry.id}`)
+    );
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    pending.forEach((entry) => inferredLabelKeys.add(`${uid}:${entry.id}`));
+    inFlightInferences.set(uid, true);
+
+    const runSmartInference = async () => {
+      let appliedCount = 0;
+      try {
+        for (const entry of pending) {
+          await updateExpense(uid, entry.id, entry.patch);
+          appliedCount += 1;
+        }
+        if (appliedCount > 0 && !cancelled) {
+          toast.success(
+            appliedCount === 1
+              ? 'Auto-identified 1 unlabeled bank debit'
+              : `Auto-identified ${appliedCount} unlabeled bank debits`
+          );
+        }
+      } catch {
+        pending.forEach((entry) => {
+          if (entry?.id) inferredLabelKeys.delete(`${uid}:${entry.id}`);
+        });
+      } finally {
+        inFlightInferences.delete(uid);
+      }
+    };
+
+    runSmartInference();
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, smartInferences]);
 
   const hasBankAnchor = useMemo(
     () => summary.accounts.some((a) => a.lastAvlBal !== null),

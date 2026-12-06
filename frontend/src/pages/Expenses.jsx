@@ -5,6 +5,7 @@ import { applyExpenseFilters, subscribeToExpenses, updateExpense } from '../lib/
 import {
   CATEGORIES,
   INCOME_CATEGORIES,
+  UNLABELED_PARTY_NAMES,
   formatCurrency,
   getTransactionDisplay,
 } from '../lib/constants';
@@ -337,10 +338,12 @@ export default function Expenses() {
                       const { applyToAll, previousName, ...txPatch } = patch || {};
                       await updateExpense(user.uid, tx.id, txPatch);
 
-                      if (applyToAll && txPatch.title) {
-                        const prevKey = String(previousName || '').trim().toLowerCase();
+                      const prevKey = String(previousName || '').trim().toLowerCase();
+                      const isGenericPrev = !prevKey || UNLABELED_PARTY_NAMES.has(prevKey);
+
+                      if (applyToAll && txPatch.title && (!isGenericPrev || tx.vpa)) {
                         const nextAliases = { ...(profile?.nameAliases || {}) };
-                        if (prevKey && prevKey !== txPatch.title.toLowerCase()) {
+                        if (!isGenericPrev && prevKey !== txPatch.title.toLowerCase()) {
                           nextAliases[prevKey] = txPatch.title;
                         }
                         if (tx.vpa) {
@@ -351,7 +354,7 @@ export default function Expenses() {
                         const others = allExpenses.filter((item) => {
                           if (!item || item.id === tx.id) return false;
                           const itemName = String(item.counterparty || item.title || '').trim().toLowerCase();
-                          const samePrev = prevKey && itemName === prevKey;
+                          const samePrev = !isGenericPrev && prevKey && itemName === prevKey;
                           const sameVpa = tx.vpa && item.vpa && item.vpa.toLowerCase() === tx.vpa.toLowerCase();
                           return samePrev || sameVpa;
                         });
@@ -370,7 +373,7 @@ export default function Expenses() {
                         }
                         toast.success(`Updated exact name for ${others.length + 1} matching entries`);
                       } else {
-                        toast.success('Updated transaction reason');
+                        toast.success('Updated transaction details');
                       }
                     }
                   : undefined

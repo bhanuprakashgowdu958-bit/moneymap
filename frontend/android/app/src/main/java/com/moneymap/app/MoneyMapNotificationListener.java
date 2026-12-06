@@ -57,6 +57,27 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
         "com.microsoft.teams"
     ));
 
+    // Investment, commerce & food apps whose confirmed order/SIP push alerts enrich unnamed Bank SMS debits
+    private static final Set<String> ENRICHMENT_APP_PACKAGES = new HashSet<>(Arrays.asList(
+        "com.zerodha.coin",             // Zerodha Coin
+        "in.indmoney",                  // INDmoney
+        "com.etmoney",                  // ET Money
+        "com.paytmmoney",               // Paytm Money
+        "com.kuvera.app",               // Kuvera
+        "com.msf.angelmobile",          // Angel One
+        "com.upstox.app",               // Upstox
+        "in.swiggy.android",            // Swiggy
+        "com.application.zomato",       // Zomato
+        "com.grofers.customerapp",      // Blinkit
+        "com.zepto.consumerapp",        // Zepto
+        "com.zeptoconsumerapp",         // Zepto alt package
+        "com.flipkart.android",         // Flipkart
+        "com.ubercab",                  // Uber
+        "com.olacabs.customer",         // Ola
+        "com.rapido.passenger",         // Rapido
+        "cris.org.in.prs.ima"           // IRCTC
+    ));
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         if (sbn == null) return;
@@ -69,7 +90,8 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
 
         boolean isSmsApp = SMS_PACKAGES.contains(lowerPkg);
         boolean isPaymentApp = PAYMENT_PACKAGES.contains(lowerPkg) || isKnownBankPackage(lowerPkg);
-        if (!isSmsApp && !isPaymentApp) return;
+        boolean isEnrichmentApp = ENRICHMENT_APP_PACKAGES.contains(lowerPkg);
+        if (!isSmsApp && !isPaymentApp && !isEnrichmentApp) return;
 
         Notification notification = sbn.getNotification();
         if (notification == null
@@ -149,7 +171,15 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
             return;
         }
 
+        if (isEnrichmentApp && !isPaymentApp && !isSmsApp) {
+            MoneyMapExpenseWebhook.submitEnrichmentNotificationAsync(this, title, text, pkg, null);
+            return;
+        }
+
         if (!MoneyMapExpenseWebhook.looksLikeDebitExpense(combined)) {
+            if ("com.nextbillion.groww".equals(lowerPkg)) {
+                MoneyMapExpenseWebhook.submitEnrichmentNotificationAsync(this, title, text, pkg, null);
+            }
             MoneyMapExpenseWebhook.recordFilteredEvent(this, "NOTIFICATION", pkg, combined);
             return;
         }

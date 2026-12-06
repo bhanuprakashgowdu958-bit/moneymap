@@ -49,6 +49,12 @@ const CATEGORY_KEYWORDS = {
   education: [
     'coursera', 'udemy', 'unacademy', 'byju', 'school', 'college', 'tuition', 'books', 'stationery',
   ],
+  'savings-investment': [
+    'iccl', 'indian clearing', 'bsemf', 'bsemfd', 'bse star', 'starmf', 'cams', 'kfintech',
+    'karvy', 'mfu', 'mf utility', 'zerodha', 'coin', 'groww', 'upstox', 'angel one',
+    'kuvera', 'et money', 'etmoney', 'indmoney', 'paytm money', 'mutual fund', 'sip',
+    'parag parikh', 'ppfas', 'mirae', 'motilal', 'sbi mf', 'hdfc mf', 'icici pru',
+  ],
 };
 
 const INVALID_PARTY_EXACT = new Set([
@@ -392,6 +398,9 @@ function inferFallbackExpenseTitle(coreText) {
     }
     return { title: `UPI (${vpa})`, vpa };
   }
+  if (/\b(?:iccl|indian\s+clearing|bsemfd?|bse\s*star|starmf|cams|kfintech|mutual\s*fund|sip)\b/i.test(lower)) {
+    return { title: 'Mutual Fund / SIP', vpa: '' };
+  }
   if (/\b(?:atm\s*(?:wdl|withdrawal|cash)?|cash\s*withdrawal)\b/i.test(lower)) {
     return { title: 'ATM Cash Withdrawal', vpa: '' };
   }
@@ -423,6 +432,13 @@ function extractMerchant(text) {
   const coreText = stripBankDisclaimerFooter(text) || text;
   const counterparty = matchPartyFromPatterns(coreText, EXPENSE_RECIPIENT_PATTERNS);
   if (counterparty) {
+    if (/^(?:iccl|indian\s+clearing(?:\s+corp(?:oration)?)?)$/i.test(counterparty)) {
+      return { title: 'ICCL (Mutual Fund / SIP)', counterparty: 'ICCL (Mutual Fund / SIP)', vpa: '' };
+    }
+    if (/^(?:bsemf|bsemfd|starmf|bse\s*starmf|cams|kfintech)$/i.test(counterparty)) {
+      const label = `${counterparty.toUpperCase()} (Mutual Fund / SIP)`;
+      return { title: label, counterparty: label, vpa: '' };
+    }
     return { title: counterparty, counterparty, vpa: '' };
   }
 

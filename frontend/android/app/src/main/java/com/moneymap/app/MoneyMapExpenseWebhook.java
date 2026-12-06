@@ -92,6 +92,11 @@ public final class MoneyMapExpenseWebhook {
         Pattern.CASE_INSENSITIVE | Pattern.DOTALL
     );
 
+    private static final Pattern ENRICHMENT_CONFIRMED_SIGNAL = Pattern.compile(
+        "\\b(?:sip|mutual\\s*fund|allotted|allotment|units|invested|investment|mandate|executed|order\\s*(?:confirmed|placed|delivered|successful|completed)|payment\\s*(?:confirmed|successful|completed|received)|ride\\s*(?:completed|ended)|trip\\s*(?:completed|ended)|booking\\s*confirmed|ticket\\s*booked|purchased)\\b",
+        Pattern.CASE_INSENSITIVE
+    );
+
     // Supports: "Rs.35", "Rs:35.00", "INR 35", "₹35", "debited by 35.0", "paid 35", "35.00 Rs"
     private static final Pattern AMOUNT_SIGNAL_CURRENCY_PREFIX = Pattern.compile(
         "(?:rs\\.?|inr|₹)\\s*[:\\-]?\\s*([0-9,]+(?:\\.[0-9]{1,2})?)",
@@ -247,21 +252,81 @@ public final class MoneyMapExpenseWebhook {
             return;
         }
 
-        JSONObject payload = buildPayload(rawText, safeTitle, safeBody, sourcePackage, now);
+        JSONObject payload = buildPayload(rawText, safeTitle, safeBody, sourcePackage, now, false);
         if (payload == null) {
             if (onComplete != null) onComplete.run();
             return;
         }
 
+        enqueueAndPostAsync(appCtx, payload, sourceTag, rawText, safeTitle, safeBody, sourcePackage, false, onComplete);
+    }
+
+    /**
+     * Submits a non-bank app confirmation push notification (e.g. Zerodha Coin SIP,
+     * Swiggy, Zepto, Uber) solely to enrich an existing unlabeled Bank SMS entry
+     * with the real merchant/fund name — never creates a standalone duplicate entry.
+     */
+    public static void submitEnrichmentNotificationAsync(
+        Context context,
+        String notificationTitle,
+        String notificationText,
+        String sourcePackage,
+        Runnable onComplete
+    ) {
+        String safeTitle = notificationTitle == null ? "" : notificationTitle.trim();
+        String safeBody = notificationText == null ? "" : notificationText.trim();
+        String rawText = (safeTitle + " " + safeBody).trim();
+
+        if (context == null
+            || rawText.length() < 8
+            || HARD_IGNORE_SIGNAL.matcher(rawText).find()
+            || (PROMO_SIGNAL.matcher(rawText).find() && !CONFIRMED_TXN_SIGNAL.matcher(rawText).find())
+            || !ENRICHMENT_CONFIRMED_SIGNAL.matcher(rawText).find()
+            || extractAmountString(rawText) == null) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+
+        Context appCtx = context.getApplicationContext();
+        String amt = extractAmountString(rawText);
+        long now = System.currentTimeMillis();
+        String enrichKey = "enr:" + (sourcePackage == null ? "" : sourcePackage.toLowerCase(Locale.ROOT)) + ":" + amt;
+        if (isDuplicateAndRecord(appCtx, enrichKey, buildExactFingerprintKey(rawText), now)) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+
+        JSONObject payload = buildPayload(rawText, safeTitle, safeBody, sourcePackage, now, true);
+        if (payload == null) {
+            if (onComplete != null) onComplete.run();
+            return;
+        }
+
+        enqueueAndPostAsync(appCtx, payload, "ENRICH:" + sourcePackage, rawText, safeTitle, safeBody, sourcePackage, true, onComplete);
+    }
+
+    private static void enqueueAndPostAsync(
+        Context appCtx,
+        JSONObject payload,
+        String sourceTag,
+        String rawText,
+        String safeTitle,
+        String safeBody,
+        String sourcePackage,
+        boolean enrichmentOnly,
+        Runnable onComplete
+    ) {
         registerNetworkCallback(appCtx);
 
         EXECUTOR.execute(() -> {
             try {
-                String matchedContact = resolvePhoneContactName(appCtx, rawText, safeTitle, safeBody, sourcePackage);
-                if (matchedContact != null && !matchedContact.isEmpty()) {
-                    try {
-                        payload.put("contactName", matchedContact);
-                    } catch (Exception ignored) {}
+                if (!enrichmentOnly) {
+                    String matchedContact = resolvePhoneContactName(appCtx, rawText, safeTitle, safeBody, sourcePackage);
+                    if (matchedContact != null && !matchedContact.isEmpty()) {
+                        try {
+                            payload.put("contactName", matchedContact);
+                        } catch (Exception ignored) {}
+                    }
                 }
 
                 String webhookUrl = MoneyMapPrefs.getWebhookUrl(appCtx);
@@ -386,12 +451,16 @@ public final class MoneyMapExpenseWebhook {
         String notificationTitle,
         String notificationText,
         String sourcePackage,
-        long occurredAtMs
+        long occurredAtMs,
+        boolean enrichmentOnly
     ) {
         try {
             JSONObject body = new JSONObject();
             body.put("text", smsText);
             body.put("occurredAt", occurredAtMs);
+            if (enrichmentOnly) {
+                body.put("enrichmentOnly", true);
+            }
             if (notificationTitle != null && !notificationTitle.isEmpty()) {
                 body.put("notificationTitle", notificationTitle);
             }
@@ -715,6 +784,20 @@ public final class MoneyMapExpenseWebhook {
                             (int) (System.currentTimeMillis() % 100000)
                         );
                     }
+                    JSONObject expenseObj = res.optJSONObject("expense");
+                    if (expenseObj != null && expenseObj.optBoolean("isUnlabeled", false)) {
+                        double amtVal = expenseObj.optDouble("amount", 0.0);
+                        String acctHint = expenseObj.optString("accountHint", "");
+                        MoneyMapNotifier.showIdentifyTransactionPrompt(context, amtVal, acctHint, null);
+                    } else if (expenseObj != null) {
+                        double amtVal = expenseObj.optDouble("amount", 0.0);
+                        String acctHint = expenseObj.optString("accountHint", "");
+                        MoneyMapNotifier.cancelIdentifyTransactionPrompt(context, amtVal, acctHint);
+                    }
+                } else if (res.optBoolean("merged", false) && res.optBoolean("mergedHasLabel", false)) {
+                    double amtVal = res.optDouble("amount", 0.0);
+                    String acctHint = res.optString("accountHint", "");
+                    MoneyMapNotifier.cancelIdentifyTransactionPrompt(context, amtVal, acctHint);
                 }
                 return SendResult.SUCCESS;
             }
