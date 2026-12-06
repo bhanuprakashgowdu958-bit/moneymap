@@ -180,7 +180,8 @@ export async function evaluateCategoryBudget(uid, category, month, year, currenc
     for (const d of docs) {
       const f = d.fields || {};
       if (readFirestoreValue(f.type) === 'income') continue;
-      if (f.isOpeningBalance?.booleanValue) continue;
+      if (f.isOpeningBalance?.booleanValue || readFirestoreValue(f.category) === 'opening-balance') continue;
+      if (f.isReconciliation?.booleanValue || readFirestoreValue(f.source) === 'reconciliation') continue;
       const expTitle = String(readFirestoreValue(f.title) || '');
       if (/^self\s+transfer/i.test(expTitle)) continue;
       const expCat = readFirestoreValue(f.category);
@@ -190,7 +191,9 @@ export async function evaluateCategoryBudget(uid, category, month, year, currenc
       const parsedDate = rawDate ? new Date(rawDate) : null;
       if (!parsedDate || isNaN(parsedDate.getTime())) continue;
 
-      if (parsedDate.getMonth() + 1 === Number(month) && parsedDate.getFullYear() === Number(year)) {
+      // Shift UTC timestamp to IST (+05:30) so midnight IST transactions match the user's local month on UTC servers
+      const istDate = new Date(parsedDate.getTime() + 330 * 60 * 1000);
+      if (istDate.getUTCMonth() + 1 === Number(month) && istDate.getUTCFullYear() === Number(year)) {
         spent += readFirestoreNumber(f.amount);
       }
     }

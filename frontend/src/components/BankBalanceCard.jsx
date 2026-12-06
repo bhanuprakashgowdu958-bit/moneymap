@@ -151,9 +151,30 @@ export default function BankBalanceCard({
     };
   }, [uid, duplicatePairs, currency]);
 
+  const pendingDupIds = useMemo(
+    () => new Set(duplicatePairs.map((p) => p?.duplicate?.id).filter(Boolean)),
+    [duplicatePairs]
+  );
+
+  const smartInferences = useMemo(
+    () =>
+      findSmartLabelInferences(allTransactions).filter(
+        (entry) => entry?.id && !pendingDupIds.has(entry.id)
+      ),
+    [allTransactions, pendingDupIds]
+  );
+
+  const smartInferIds = useMemo(
+    () => new Set(smartInferences.map((entry) => entry.id)),
+    [smartInferences]
+  );
+
   const corruptedEntries = useMemo(
-    () => findCorruptedLegacyEntries(allTransactions),
-    [allTransactions]
+    () =>
+      findCorruptedLegacyEntries(allTransactions).filter(
+        (entry) => entry?.id && !pendingDupIds.has(entry.id) && !smartInferIds.has(entry.id)
+      ),
+    [allTransactions, pendingDupIds, smartInferIds]
   );
 
   // Automatically clean historical corrupted bank-SMS footer records ("Know More" / false "Transport")
@@ -197,11 +218,6 @@ export default function BankBalanceCard({
       cancelled = true;
     };
   }, [uid, corruptedEntries]);
-
-  const smartInferences = useMemo(
-    () => findSmartLabelInferences(allTransactions),
-    [allTransactions]
-  );
 
   // Automatically identify unlabeled debits using on-device SIP clusters, mandates & recurring history
   useEffect(() => {

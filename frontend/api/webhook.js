@@ -955,12 +955,19 @@ export function buildSelfTransferLegs(rawText, parsed, meta = {}) {
 const GENERIC_PARTY_NAMES = new Set([
   '',
   'bank credit',
+  'bank credit income',
   'bank debit',
   'bank debit expense',
+  'bank transfer',
+  'bank / upi credit',
+  'card payment',
   'upi money received',
   'upi payment',
   'upi qr merchant',
   'upi transfer',
+  'unlabeled bank debit',
+  'unlabeled bank credit',
+  'unlabeled card debit',
   'atm cash withdrawal',
   'auto-debit / emi',
   'bank charges / fee',
@@ -1670,16 +1677,22 @@ async function enrichTransactionFromAppNotification(uid, { text, sourcePackage, 
   }
 
   const targetMs = new Date(resolveOccurredAtIso(occurredAt)).getTime();
-  const matched = docs.find((d) => {
+  const candidates = [];
+  for (const d of docs) {
     const f = d.fields || {};
-    if (f.type?.stringValue === 'income') return false;
+    if (f.type?.stringValue === 'income') continue;
     const docAmt = Number(f.amount?.doubleValue ?? f.amount?.integerValue ?? 0);
-    if (Math.abs(docAmt - amount) >= 0.01) return false;
+    if (Math.abs(docAmt - amount) >= 0.01) continue;
     const docMs = new Date(f.date?.timestampValue || f.createdAt?.timestampValue || 0).getTime();
-    if (Number.isNaN(docMs) || Math.abs(targetMs - docMs) > 900_000) return false;
+    const diffMs = Math.abs(targetMs - docMs);
+    if (Number.isNaN(docMs) || diffMs > 900_000) continue;
     const docTitle = String(f.counterparty?.stringValue || f.title?.stringValue || '').trim();
-    return !docTitle || isGenericParty(docTitle);
-  });
+    if (!docTitle || isGenericParty(docTitle)) {
+      candidates.push({ doc: d, diffMs });
+    }
+  }
+  candidates.sort((a, b) => a.diffMs - b.diffMs);
+  const matched = candidates[0]?.doc;
 
   if (!matched?.name) {
     return { enriched: false, reason: 'No matching unlabeled bank debit within 15m' };
@@ -1886,13 +1899,14 @@ export default async function handler(req, res) {
     const primaryExpense = legsToProcess.find((l) => l.type === 'expense');
     if (primaryExpense) {
       try {
-        const now = new Date();
+        const expMs = new Date(primaryExpense.dateIso || Date.now()).getTime();
+        const istRef = new Date((Number.isNaN(expMs) ? Date.now() : expMs) + 330 * 60 * 1000);
         const currency = userPrefs.currency || '₹';
         budget = await evaluateCategoryBudget(
           uid,
           primaryExpense.category,
-          now.getMonth() + 1,
-          now.getFullYear(),
+          istRef.getUTCMonth() + 1,
+          istRef.getUTCFullYear(),
           currency
         );
       } catch {

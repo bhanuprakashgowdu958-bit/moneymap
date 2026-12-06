@@ -290,8 +290,12 @@ public final class MoneyMapExpenseWebhook {
         Context appCtx = context.getApplicationContext();
         String amt = extractAmountString(rawText);
         long now = System.currentTimeMillis();
-        String enrichKey = "enr:" + (sourcePackage == null ? "" : sourcePackage.toLowerCase(Locale.ROOT)) + ":" + amt;
-        if (isDuplicateAndRecord(appCtx, enrichKey, buildExactFingerprintKey(rawText), now)) {
+        String exactFp = buildExactFingerprintKey(rawText);
+        // Key by exact text hash so multiple distinct same-amount SIP notifications (e.g. 2x Rs.1000 funds) both enrich
+        String enrichKey = exactFp != null
+            ? "enr:" + exactFp
+            : "enr:" + (sourcePackage == null ? "" : sourcePackage.toLowerCase(Locale.ROOT)) + ":" + amt + ":" + rawText.hashCode();
+        if (isDuplicateAndRecord(appCtx, enrichKey, exactFp, now)) {
             if (onComplete != null) onComplete.run();
             return;
         }
@@ -768,10 +772,15 @@ public final class MoneyMapExpenseWebhook {
                 }
                 JSONObject res = new JSONObject(sb.toString());
                 boolean serverIgnored = res.optBoolean("ignored", false);
+                String diagOutcome = res.optBoolean("enriched", false)
+                    ? "ENRICHED_OK"
+                    : (res.optBoolean("merged", false)
+                        ? "MERGED_OK"
+                        : (serverIgnored ? "WEBHOOK_IGNORED" : "LOGGED_OK"));
                 appendDiagnosticLog(
                     context,
                     sourceTag,
-                    serverIgnored ? "WEBHOOK_IGNORED" : "LOGGED_OK",
+                    diagOutcome,
                     body.optString("text", "")
                 );
                 if (!serverIgnored) {
