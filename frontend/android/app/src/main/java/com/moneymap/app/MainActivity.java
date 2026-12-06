@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
@@ -39,6 +40,9 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         MoneyMapNativePlugin.requestNotificationListenerRebind(this);
+        if (MoneyMapPrefs.isAppGuardEnabled(this) && MoneyMapNativePlugin.hasUsageStatsAccess(this)) {
+            ContextCompat.startForegroundService(this, new Intent(this, AppGuardService.class));
+        }
         MoneyMapExpenseWebhook.flushPendingAsync(this);
     }
 }

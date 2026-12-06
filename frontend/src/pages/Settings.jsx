@@ -11,7 +11,6 @@ import {
   setNativeAutoTrack,
   setNativeSmsAutoTrack,
   requestNativeSmsPermission,
-  requestNativeContactsPermission,
   setNativeAppGuard,
   openNotificationAccessSettings,
   openUsageAccessSettings,
@@ -58,8 +57,19 @@ export default function Settings() {
   const [stagedUpdate, setStagedUpdate] = useState(() => getStagedUpdateInfo());
   const [gmailState, setGmailState] = useState(() => getGmailSyncState());
   const [syncingGmail, setSyncingGmail] = useState(false);
+  const formDirtyRef = useRef(false);
   const fileInputRef = useRef(null);
   const onAndroidApp = isNativeAndroid();
+
+  useEffect(() => {
+    if (formDirtyRef.current) return;
+    setForm({
+      name: displayName || '',
+      monthlyIncome: monthlyIncome || '',
+      currency: currency || '₹',
+      phoneNumber: phoneNumber || profile?.phoneNumber || '',
+    });
+  }, [displayName, monthlyIncome, currency, phoneNumber, profile?.phoneNumber]);
 
   const refreshNativeStatus = useCallback(() => {
     if (!onAndroidApp) return;
@@ -80,7 +90,7 @@ export default function Settings() {
         })
         .catch(() => {});
     }
-  }, [user, onAndroidApp]);
+  }, [user, onAndroidApp, refreshNativeStatus]);
 
   useEffect(() => {
     if (!onAndroidApp) return;
@@ -160,21 +170,28 @@ export default function Settings() {
   };
 
   const handleTestWebhook = async () => {
-    if (!webhookUrl) return;
+    if (!webhookToken) return;
     setTestingWebhook(true);
     try {
-      const res = await fetch(webhookUrl, {
+      const res = await fetch(`${origin}/api/webhook`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-webhook-token': webhookToken,
+        },
         body: JSON.stringify({
           text: 'INR 199.00 debited from A/C XX4921 to Swiggy via UPI Ref 433190821890',
         }),
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        toast.success(`Test logged: ${data.expense?.title} (${currency}${data.expense?.amount}) 🎉`);
-        if (data.budgetAlert) {
-          toast(data.budgetAlert, { icon: data.budget?.overLimit ? '🚨' : '⚠️', duration: 6000 });
+        if (data.ignored || !data.expense) {
+          toast.success(data?.reason || 'Webhook verified (test transaction already logged recently).');
+        } else {
+          toast.success(`Test logged: ${data.expense.title} (${currency}${data.expense.amount}) 🎉`);
+          if (data.budgetAlert) {
+            toast(data.budgetAlert, { icon: data.budget?.overLimit ? '🚨' : '⚠️', duration: 6000 });
+          }
         }
       } else {
         toast.error(data?.error || 'Webhook test works once deployed to Vercel.');
@@ -289,7 +306,10 @@ export default function Settings() {
               type="text"
               className="input-field"
               value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              onChange={(e) => {
+                formDirtyRef.current = true;
+                setForm({ ...form, name: e.target.value });
+              }}
               required
             />
           </div>
@@ -309,7 +329,10 @@ export default function Settings() {
               className="input-field"
               placeholder="+91 98765 43210"
               value={form.phoneNumber}
-              onChange={(e) => setForm({ ...form, phoneNumber: e.target.value })}
+              onChange={(e) => {
+                formDirtyRef.current = true;
+                setForm({ ...form, phoneNumber: e.target.value });
+              }}
             />
           </div>
 
@@ -319,7 +342,10 @@ export default function Settings() {
               <select
                 className="input-field"
                 value={form.currency}
-                onChange={(e) => setForm({ ...form, currency: e.target.value })}
+                onChange={(e) => {
+                  formDirtyRef.current = true;
+                  setForm({ ...form, currency: e.target.value });
+                }}
               >
                 <option value="₹">₹ - Indian Rupee (INR)</option>
                 <option value="$">$ - US Dollar (USD)</option>
@@ -337,7 +363,10 @@ export default function Settings() {
                   className={`input-field ${form.currency.length > 1 ? 'pl-14' : 'pl-8'}`}
                   placeholder="50000"
                   value={form.monthlyIncome}
-                  onChange={(e) => setForm({ ...form, monthlyIncome: e.target.value })}
+                  onChange={(e) => {
+                    formDirtyRef.current = true;
+                    setForm({ ...form, monthlyIncome: e.target.value });
+                  }}
                   min="0"
                 />
               </div>
@@ -468,37 +497,6 @@ export default function Settings() {
                 )}
               </div>
 
-              {/* Toggle: Contacts Name Matching (Optional) */}
-              <div className="p-3.5 bg-white rounded-xl border border-gray-200 space-y-2.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-gray-900">Use Phone Contacts for Names</p>
-                    <p className="text-xs text-gray-500 mt-0.5">
-                      Shows your saved Contact name (e.g. &ldquo;Tharun PG Chennai&rdquo;) when saved in Contacts; otherwise uses Bank SMS KYC name
-                    </p>
-                  </div>
-                  {nativeStatus?.hasContactsPermission ? (
-                    <span className="text-xs text-emerald-700 font-semibold flex-shrink-0">✅ Active</span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const perm = await requestNativeContactsPermission();
-                        refreshNativeStatus();
-                        if (perm?.granted) {
-                          toast.success('Contact name matching enabled! 📒');
-                        } else {
-                          toast.error('Contacts permission not granted. Using Bank SMS KYC names.');
-                        }
-                      }}
-                      className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 flex-shrink-0"
-                    >
-                      Allow Contacts
-                    </button>
-                  )}
-                </div>
-              </div>
-
               {/* Toggle 1: Notification Auto-Track */}
               <div className="p-3.5 bg-white rounded-xl border border-gray-200 space-y-2.5">
                 <div className="flex items-center justify-between gap-3">
@@ -581,7 +579,9 @@ export default function Settings() {
                       await requestNativeNotifications();
                       const next = !nativeStatus?.appGuardEnabled;
                       if (next && !nativeStatus?.hasUsageAccess) {
+                        await syncNativeConfig(webhookToken);
                         await setNativeAppGuard(true);
+                        refreshNativeStatus();
                         openUsageAccessSettings();
                         return;
                       }
@@ -881,6 +881,8 @@ export default function Settings() {
                       } else {
                         toast.success('📧 Gmail Auto-Sync connected! New bank emails sync automatically.');
                       }
+                    } catch (err) {
+                      toast.error(err?.message || 'Failed to connect Gmail.');
                     } finally {
                       setSyncingGmail(false);
                     }
@@ -915,6 +917,8 @@ export default function Settings() {
                       } else {
                         toast.success('Bank emails checked — no new transactions found.');
                       }
+                    } catch (err) {
+                      toast.error(err?.message || 'Gmail sync failed.');
                     } finally {
                       setSyncingGmail(false);
                     }

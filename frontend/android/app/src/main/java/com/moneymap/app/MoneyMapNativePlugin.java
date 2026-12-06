@@ -439,25 +439,30 @@ public class MoneyMapNativePlugin extends Plugin {
                 throw new IllegalStateException("Blocked disallowed APK URL host.");
             }
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
-            conn.setRequestProperty("User-Agent", "MoneyMap-Android-Updater");
-            int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_MOVED_PERM
-                || code == HttpURLConnection.HTTP_MOVED_TEMP
-                || code == HttpURLConnection.HTTP_SEE_OTHER
-                || code == 307
-                || code == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (!isAllowedApkUrl(location)) {
-                    throw new IllegalStateException("Invalid redirect target.");
+            try {
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "MoneyMap-Android-Updater");
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_PERM
+                    || code == HttpURLConnection.HTTP_MOVED_TEMP
+                    || code == HttpURLConnection.HTTP_SEE_OTHER
+                    || code == 307
+                    || code == 308) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (!isAllowedApkUrl(location)) {
+                        throw new IllegalStateException("Invalid redirect target.");
+                    }
+                    current = location;
+                    continue;
                 }
-                current = location;
-                continue;
+                return conn;
+            } catch (Exception ex) {
+                conn.disconnect();
+                throw ex;
             }
-            return conn;
         }
         throw new IllegalStateException("Too many redirects while downloading APK.");
     }

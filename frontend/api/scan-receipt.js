@@ -19,8 +19,8 @@ Examine this image carefully:
    - "isReceipt": true
    - "amount": The actual monetary transaction/cashback amount as a clean number (e.g., 10, 176, 450.50). Do NOT extract account numbers, UPI IDs, UTRs, or phone numbers as the amount.
    - "title": Clean merchant name or sender name (e.g. "Paytm Cashback", "Amazon Fresh Groceries", "Zomato", "Starbucks"). Do not include UI navigation text like "Share" or "Help".
-   - "category": Best matching category from: 'food-delivery', 'groceries', 'drinks-beverages', 'transport', 'shopping', 'entertainment', 'subscriptions', 'health-wellness', 'housing', 'education', 'savings', 'other'. For cashback or refunds, use 'savings'.
-   - "paymentMethod": One of 'upi', 'card', 'cash', 'net-banking'.
+   - "category": Best matching category from: 'food-delivery', 'groceries', 'drinks-beverages', 'transport', 'shopping', 'entertainment', 'subscriptions', 'health-wellness', 'housing', 'education', 'gifts-social', 'savings-investment', 'other'. For cashback or refunds, use 'savings-investment'.
+   - "paymentMethod": One of 'upi', 'card', 'cash', 'netbanking', 'other'.
    - "reference": Any UTR number, UPI transaction ID, or bill invoice number (or empty string if none).
 
 Return ONLY a valid JSON object with NO markdown formatting, NO backticks, and NO conversational text:
@@ -123,13 +123,17 @@ export default async function handler(req, res) {
     }
 
     const parsed = JSON.parse(candidate);
+    const rawCat = String(parsed.category || 'other').trim().toLowerCase();
+    const normalizedCat = rawCat === 'savings' ? 'savings-investment' : rawCat;
+    const rawPay = String(parsed.paymentMethod || 'upi').trim().toLowerCase();
+    const normalizedPay = rawPay === 'net-banking' ? 'netbanking' : rawPay;
     return res.status(200).json({
       success: true,
       isReceipt: Boolean(parsed.isReceipt),
       amount: parsed.amount != null ? Number(parsed.amount) : '',
       title: parsed.title || 'Payment',
-      category: parsed.category || 'other',
-      paymentMethod: parsed.paymentMethod || 'upi',
+      category: normalizedCat || 'other',
+      paymentMethod: normalizedPay || 'upi',
       reference: parsed.reference || '',
       rawText: candidate,
       isAiVision: true,

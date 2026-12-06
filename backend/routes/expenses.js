@@ -16,9 +16,12 @@ router.get('/', async (req, res) => {
 
     if (category && category !== 'all') filter.category = category;
 
+    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+
     if (month && year) {
       const start = new Date(year, month - 1, 1);
-      const end = new Date(year, month, 0, 23, 59, 59);
+      const end = new Date(year, month, 0, 23, 59, 59, 999);
       filter.date = { $gte: start, $lte: end };
     } else if (startDate && endDate) {
       filter.date = { $gte: new Date(startDate), $lte: new Date(endDate) };
@@ -27,14 +30,14 @@ router.get('/', async (req, res) => {
     const total = await Expense.countDocuments(filter);
     const expenses = await Expense.find(filter)
       .sort({ date: -1 })
-      .limit(Number(limit))
-      .skip((Number(page) - 1) * Number(limit));
+      .limit(parsedLimit)
+      .skip((parsedPage - 1) * parsedLimit);
 
     res.json({
       success: true,
       count: expenses.length,
       total,
-      pages: Math.ceil(total / limit),
+      pages: Math.ceil(total / parsedLimit),
       expenses
     });
   } catch (error) {
@@ -66,9 +69,16 @@ router.get('/:id', async (req, res) => {
 // @PUT /api/expenses/:id — Update expense
 router.put('/:id', async (req, res) => {
   try {
+    const allowedFields = ['title', 'amount', 'category', 'date', 'note', 'paymentMethod', 'tags', 'isRecurring', 'receiptUrl'];
+    const updates = {};
+    for (const key of allowedFields) {
+      if (Object.prototype.hasOwnProperty.call(req.body, key)) {
+        updates[key] = req.body[key];
+      }
+    }
     const expense = await Expense.findOneAndUpdate(
       { _id: req.params.id, user: req.user._id },
-      req.body,
+      updates,
       { new: true, runValidators: true }
     );
     if (!expense) return res.status(404).json({ success: false, message: 'Expense not found' });
@@ -97,7 +107,7 @@ router.get('/stats/monthly', async (req, res) => {
     const currentYear = year || new Date().getFullYear();
 
     const start = new Date(currentYear, currentMonth - 1, 1);
-    const end = new Date(currentYear, currentMonth, 0, 23, 59, 59);
+    const end = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
 
     const stats = await Expense.aggregate([
       { $match: { user: req.user._id, date: { $gte: start, $lte: end } } },

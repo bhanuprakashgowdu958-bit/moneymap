@@ -84,6 +84,10 @@ export function saveLocal(key, val) {
 //  USERS
 // ─────────────────────────────────────────
 
+function isRemoteHttpUrl(val) {
+  return typeof val === 'string' && /^https?:\/\//i.test(val) && val.length <= 1000;
+}
+
 export async function upsertUserProfile(uid, data) {
   const key = getUserProfileKey(uid);
   const current = loadLocal(key, {});
@@ -91,10 +95,14 @@ export async function upsertUserProfile(uid, data) {
 
   if (isFirebaseConfigured && db && !isDemoUser(uid)) {
     try {
+      const { id: _ignoredId, uid: _ignoredUid, ...cleanRemote } = data || {};
+      if ('photoURL' in cleanRemote && cleanRemote.photoURL && !isRemoteHttpUrl(cleanRemote.photoURL)) {
+        delete cleanRemote.photoURL;
+      }
       const ref = doc(db, 'users', uid);
       let timedOut = false;
       await Promise.race([
-        setDoc(ref, { ...data, updatedAt: serverTimestamp() }, { merge: true }),
+        setDoc(ref, { ...cleanRemote, uid, updatedAt: serverTimestamp() }, { merge: true }),
         new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(); }, FIRESTORE_WRITE_TIMEOUT_MS)),
       ]);
       return !timedOut;
@@ -220,10 +228,14 @@ export async function addExpense(uid, data) {
   // 2. Sync to Firestore in background
   if (isFirebaseConfigured && db && !isDemoUser(uid)) {
     try {
+      const { id: _ignoredExpenseId, ...remoteExpense } = data || {};
+      if ('receiptUrl' in remoteExpense && remoteExpense.receiptUrl && !isRemoteHttpUrl(remoteExpense.receiptUrl)) {
+        delete remoteExpense.receiptUrl;
+      }
       const ref = collection(db, 'users', uid, 'expenses');
       await withTimeout(
         addDoc(ref, {
-          ...data,
+          ...remoteExpense,
           type: txType,
           amount: Number(data.amount),
           date: Timestamp.fromDate(new Date(data.date)),
@@ -244,6 +256,9 @@ export async function updateExpense(uid, expenseId, data = {}) {
   const { id: _ignoredId, ...cleanData } = data || {};
   const localPatch = { ...cleanData };
   const firestorePatch = { ...cleanData, updatedAt: serverTimestamp() };
+  if ('receiptUrl' in firestorePatch && firestorePatch.receiptUrl && !isRemoteHttpUrl(firestorePatch.receiptUrl)) {
+    delete firestorePatch.receiptUrl;
+  }
 
   if (cleanData.amount !== undefined && cleanData.amount !== null && cleanData.amount !== '') {
     const numAmt = Number(cleanData.amount);

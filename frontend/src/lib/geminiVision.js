@@ -4,16 +4,45 @@
 import { auth, isFirebaseConfigured } from './firebase';
 import { isNativeAndroid, LIVE_API_ORIGIN } from './nativeBridge';
 
+const MAX_UPLOAD_BYTES = 1.5 * 1024 * 1024;
+const MAX_IMAGE_DIM = 1600;
+
 /**
- * Convert a File or Blob into base64 string
+ * Downscale large phone photos on canvas so base64 payloads stay safely under Vercel's 4.5 MB limit.
  */
-function fileToBase64(file) {
+async function prepareImagePayload(file) {
+  if (
+    typeof document !== 'undefined' &&
+    typeof createImageBitmap === 'function' &&
+    file?.size > MAX_UPLOAD_BYTES
+  ) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close?.();
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const base64Data = dataUrl.split(',')[1] || '';
+      if (base64Data) {
+        return { base64Data, mimeType: 'image/jpeg' };
+      }
+    } catch {
+      // Fall through to direct FileReader
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const result = String(reader.result || '');
-      const base64 = result.split(',')[1] || '';
-      resolve(base64);
+      const base64Data = result.split(',')[1] || '';
+      resolve({ base64Data, mimeType: file.type || 'image/jpeg' });
     };
     reader.onerror = reject;
     reader.readAsDataURL(file);
@@ -33,10 +62,9 @@ export async function scanReceiptWithGemini(file) {
     const idToken = await auth.currentUser.getIdToken();
     if (!idToken) return null;
 
-    const base64Data = await fileToBase64(file);
+    const { base64Data, mimeType } = await prepareImagePayload(file);
     if (!base64Data) return null;
 
-    const mimeType = file.type || 'image/jpeg';
     const endpoint = isNativeAndroid()
       ? `${LIVE_API_ORIGIN}/api/scan-receipt`
       : '/api/scan-receipt';

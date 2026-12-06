@@ -34,7 +34,8 @@ public class AppGuardService extends Service {
         MONITORED_APPS.put("in.swiggy.android", "food-delivery");
         MONITORED_APPS.put("com.application.zomato", "food-delivery");
         MONITORED_APPS.put("com.grofers.customerapp", "groceries");
-        MONITORED_APPS.put("com.zeptonow.app", "groceries");
+        MONITORED_APPS.put("com.zeptoconsumerapp", "groceries");
+        MONITORED_APPS.put("com.zepto.consumerapp", "groceries");
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());

@@ -1,16 +1,11 @@
 package com.moneymap.app;
 
-import android.Manifest;
 import android.content.Context;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
-import android.provider.ContactsContract;
 import android.util.Log;
-import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -259,7 +254,7 @@ public final class MoneyMapExpenseWebhook {
             return;
         }
 
-        enqueueAndPostAsync(appCtx, payload, sourceTag, rawText, safeTitle, safeBody, sourcePackage, false, onComplete);
+        enqueueAndPostAsync(appCtx, payload, sourceTag, rawText, onComplete);
     }
 
     /**
@@ -307,7 +302,7 @@ public final class MoneyMapExpenseWebhook {
             return;
         }
 
-        enqueueAndPostAsync(appCtx, payload, "ENRICH:" + sourcePackage, rawText, safeTitle, safeBody, sourcePackage, true, onComplete);
+        enqueueAndPostAsync(appCtx, payload, "ENRICH:" + sourcePackage, rawText, onComplete);
     }
 
     private static void enqueueAndPostAsync(
@@ -315,25 +310,12 @@ public final class MoneyMapExpenseWebhook {
         JSONObject payload,
         String sourceTag,
         String rawText,
-        String safeTitle,
-        String safeBody,
-        String sourcePackage,
-        boolean enrichmentOnly,
         Runnable onComplete
     ) {
         registerNetworkCallback(appCtx);
 
         EXECUTOR.execute(() -> {
             try {
-                if (!enrichmentOnly) {
-                    String matchedContact = resolvePhoneContactName(appCtx, rawText, safeTitle, safeBody, sourcePackage);
-                    if (matchedContact != null && !matchedContact.isEmpty()) {
-                        try {
-                            payload.put("contactName", matchedContact);
-                        } catch (Exception ignored) {}
-                    }
-                }
-
                 String webhookUrl = MoneyMapPrefs.getWebhookUrl(appCtx);
                 if (webhookUrl == null || webhookUrl.isEmpty()) {
                     enqueuePending(appCtx, payload);
@@ -479,90 +461,6 @@ public final class MoneyMapExpenseWebhook {
         } catch (Exception e) {
             return null;
         }
-    }
-
-    private static String resolvePhoneContactName(
-        Context context,
-        String rawText,
-        String notificationTitle,
-        String notificationText,
-        String sourcePackage
-    ) {
-        if (context == null || rawText == null) return null;
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
-            != PackageManager.PERMISSION_GRANTED) {
-            return null;
-        }
-
-        boolean isSms = isSmsChannel(sourcePackage);
-        String hayLower = rawText.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
-        String titleLower = notificationTitle == null
-            ? ""
-            : notificationTitle.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
-        String bodyLower = notificationText == null
-            ? ""
-            : notificationText.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
-
-        List<String> exactMatches = new ArrayList<>();
-        List<String> prefixMatches = new ArrayList<>();
-
-        try (Cursor cursor = context.getContentResolver().query(
-            ContactsContract.Contacts.CONTENT_URI,
-            new String[] { ContactsContract.Contacts.DISPLAY_NAME_PRIMARY },
-            null,
-            null,
-            null
-        )) {
-            if (cursor == null) return null;
-            int idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY);
-            if (idx < 0) return null;
-
-            while (cursor.moveToNext()) {
-                String name = cursor.getString(idx);
-                if (name == null) continue;
-                String cleaned = name.replaceAll("\\s+", " ").trim();
-                if (cleaned.length() < 3) continue;
-                String lowerName = cleaned.toLowerCase(Locale.ROOT);
-
-                // Exact whole-phrase match in title or body (works for "Tharun PG Chennai" or "Tharu")
-                if ((!isSms && !titleLower.isEmpty() && titleLower.equals(lowerName))
-                    || hayLower.contains(" " + lowerName + " ")
-                    || hayLower.endsWith(" " + lowerName)
-                    || (!bodyLower.isEmpty() && bodyLower.contains(lowerName))) {
-                    if (!exactMatches.contains(cleaned)) {
-                        exactMatches.add(cleaned);
-                    }
-                    continue;
-                }
-
-                // Unambiguous first-name / prefix token match against Bank SMS KYC name (e.g. "Tharun PG Chennai" vs "THARUN KUMAR REDDY BOBIT")
-                String[] cWords = lowerName.split("\\s+");
-                String first = cWords.length > 0 ? cWords[0].replaceAll("[^a-z0-9]", "") : "";
-                if (first.length() >= 4 && hayLower.matches(".*\\b" + Pattern.quote(first) + "[a-z0-9]*\\b.*")) {
-                    if (!prefixMatches.contains(cleaned)) {
-                        prefixMatches.add(cleaned);
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-            return null;
-        }
-
-        if (exactMatches.size() == 1) {
-            return exactMatches.get(0);
-        }
-        if (exactMatches.size() > 1) {
-            // Prefer the most specific (longest) exact contact match
-            String best = exactMatches.get(0);
-            for (String m : exactMatches) {
-                if (m.length() > best.length()) best = m;
-            }
-            return best;
-        }
-        if (prefixMatches.size() == 1) {
-            return prefixMatches.get(0);
-        }
-        return null;
     }
 
     private static boolean isNetworkAvailable(Context context) {

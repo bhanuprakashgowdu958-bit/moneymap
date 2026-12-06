@@ -3,11 +3,15 @@ package com.moneymap.app;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Telephony;
 import android.telephony.SmsMessage;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -41,6 +45,15 @@ public class MoneyMapSmsReceiver extends BroadcastReceiver {
 
         PendingResult pendingResult = goAsync();
         AtomicInteger remaining = new AtomicInteger(bySender.size());
+        AtomicBoolean finished = new AtomicBoolean(false);
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        Runnable finishOnce = () -> {
+            if (pendingResult != null && finished.compareAndSet(false, true)) {
+                pendingResult.finish();
+            }
+        };
+        // Guard against Android's ~10s BroadcastReceiver ANR timeout during slow network/queue flushes
+        mainHandler.postDelayed(finishOnce, 7500L);
 
         for (Map.Entry<String, StringBuilder> entry : bySender.entrySet()) {
             String text = entry.getValue().toString().trim();
@@ -54,8 +67,9 @@ public class MoneyMapSmsReceiver extends BroadcastReceiver {
                         text
                     );
                 }
-                if (remaining.decrementAndGet() == 0 && pendingResult != null) {
-                    pendingResult.finish();
+                if (remaining.decrementAndGet() == 0) {
+                    mainHandler.removeCallbacks(finishOnce);
+                    finishOnce.run();
                 }
                 continue;
             }
@@ -63,8 +77,9 @@ public class MoneyMapSmsReceiver extends BroadcastReceiver {
                 MoneyMapExpenseWebhook.recordFilteredEvent(context, "SMS_BROADCAST", sender, text);
             }
             MoneyMapExpenseWebhook.submitAsync(context, text, () -> {
-                if (remaining.decrementAndGet() == 0 && pendingResult != null) {
-                    pendingResult.finish();
+                if (remaining.decrementAndGet() == 0) {
+                    mainHandler.removeCallbacks(finishOnce);
+                    finishOnce.run();
                 }
             });
         }

@@ -28,7 +28,6 @@ export async function getNativeStatus() {
       isNative: false,
       hasNotificationAccess: false,
       hasSmsPermission: false,
-      hasContactsPermission: false,
       hasUsageAccess: false,
       hasPostNotifications: true,
       autoTrackEnabled: false,
@@ -76,11 +75,6 @@ export async function onSharedReceipt(callback) {
 export async function requestNativeSmsPermission() {
   if (!isNativeAndroid()) return { granted: false };
   return MoneyMapNative.requestSmsPermission();
-}
-
-export async function requestNativeContactsPermission() {
-  if (!isNativeAndroid()) return { granted: false };
-  return MoneyMapNative.requestContactsPermission();
 }
 
 export async function setNativeAppGuard(enabled) {

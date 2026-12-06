@@ -179,6 +179,7 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
         if (!MoneyMapExpenseWebhook.looksLikeDebitExpense(combined)) {
             if ("com.nextbillion.groww".equals(lowerPkg)) {
                 MoneyMapExpenseWebhook.submitEnrichmentNotificationAsync(this, title, text, pkg, null);
+                return;
             }
             MoneyMapExpenseWebhook.recordFilteredEvent(this, "NOTIFICATION", pkg, combined);
             return;

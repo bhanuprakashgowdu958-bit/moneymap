@@ -8,10 +8,10 @@ import { scanReceiptWithGemini } from './geminiVision.js';
 // 150+ Popular Indian Merchants & Category mappings
 const KNOWN_MERCHANTS = [
   // Cashbacks & Refunds
-  { pattern: /paytm\s*cashback|cashback/i, name: 'Paytm Cashback', category: 'savings' },
-  { pattern: /gpay\s*rewards?|google\s*pay\s*rewards?/i, name: 'Google Pay Rewards', category: 'savings' },
-  { pattern: /phonepe\s*cashback/i, name: 'PhonePe Cashback', category: 'savings' },
-  { pattern: /refund/i, name: 'Payment Refund', category: 'savings' },
+  { pattern: /paytm\s*cashback|cashback/i, name: 'Paytm Cashback', category: 'savings-investment' },
+  { pattern: /gpay\s*rewards?|google\s*pay\s*rewards?/i, name: 'Google Pay Rewards', category: 'savings-investment' },
+  { pattern: /phonepe\s*cashback/i, name: 'PhonePe Cashback', category: 'savings-investment' },
+  { pattern: /refund/i, name: 'Payment Refund', category: 'savings-investment' },
 
   // Groceries & Supermarkets
   { pattern: /amazon\s*pay\s*grocer|amazon\s*fresh/i, name: 'Amazon Fresh Groceries', category: 'groceries' },
@@ -290,7 +290,7 @@ function extractMerchantDetails(text, lines) {
       if (!NOISE_WORDS.some((nw) => cleanCandidate.toLowerCase().includes(nw)) && cleanCandidate.length >= 3) {
         return {
           title: capitalizeWords(cleanCandidate),
-          category: /cashback|refund/i.test(cleanCandidate) ? 'savings' : 'other',
+          category: /cashback|refund/i.test(cleanCandidate) ? 'savings-investment' : 'other',
           confidence: 'medium',
         };
       }
@@ -565,7 +565,7 @@ export async function scanReceiptImage(imageFile, onProgress) {
       else if (/food|biryani|pizza|burger|snack|curry|meal|lunch|dinner/i.test(rawText)) category = 'food-delivery';
       else if (/grocery|store|mart|supermarket/i.test(rawText)) category = 'groceries';
       else if (/fuel|petrol|diesel|ride|cab|auto|fare/i.test(rawText)) category = 'transport';
-      else if (/cashback|reward|saving/i.test(rawText)) category = 'savings';
+      else if (/cashback|reward|saving/i.test(rawText)) category = 'savings-investment';
       else category = 'groceries';
     }
 

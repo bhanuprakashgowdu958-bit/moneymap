@@ -14,15 +14,15 @@ router.get('/', async (req, res) => {
     const currentYear = now.getFullYear();
 
     const monthStart = new Date(currentYear, currentMonth - 1, 1);
-    const monthEnd = new Date(currentYear, currentMonth, 0, 23, 59, 59);
+    const monthEnd = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
 
     // Today
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
     // Last month
     const lastMonthStart = new Date(currentYear, currentMonth - 2, 1);
-    const lastMonthEnd = new Date(currentYear, currentMonth - 1, 0, 23, 59, 59);
+    const lastMonthEnd = new Date(currentYear, currentMonth - 1, 0, 23, 59, 59, 999);
 
     const [
       totalThisMonth,

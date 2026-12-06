@@ -105,13 +105,15 @@ export function AuthProvider({ children }) {
                 hasAnyUserActivity(firebaseUser.uid),
               ]);
               if (byEmail || hasActivity) {
+                const { id: _ignoredByEmailId, uid: _ignoredByEmailUid, ...cleanByEmail } = byEmail || {};
                 resolvedLocal = {
                   name: firebaseUser.displayName || 'User',
                   email: firebaseUser.email,
                   photoURL: firebaseUser.photoURL || '',
                   currency: '₹',
                   monthlyIncome: 0,
-                  ...(byEmail || {}),
+                  ...cleanByEmail,
+                  uid: firebaseUser.uid,
                 };
                 upsertUserProfile(firebaseUser.uid, resolvedLocal).catch(() => {});
               } else {
@@ -313,13 +315,14 @@ export function AuthProvider({ children }) {
       }
 
       const resolvedPhone = phoneNumber || existingProfile?.phoneNumber || '';
-      const { id: _ignoredId, ...cleanExisting } = existingProfile || {};
+      const { id: _ignoredId, uid: _ignoredExistingUid, ...cleanExisting } = existingProfile || {};
       const profileData = {
         name: cred.user.displayName || 'User',
         photoURL: cred.user.photoURL || '',
         currency: '₹',
         monthlyIncome: 0,
         ...cleanExisting,
+        uid: cred.user.uid,
         email: cred.user.email,
         phoneNumber: resolvedPhone,
       };
@@ -383,13 +386,14 @@ export function AuthProvider({ children }) {
       if (!existingRemote) {
         existingRemote = await findUserProfileByEmail(cred.user.email).catch(() => null);
       }
-      const { id: _ignoredRemoteId, ...cleanRemote } = existingRemote || {};
+      const { id: _ignoredRemoteId, uid: _ignoredRemoteUid, ...cleanRemote } = existingRemote || {};
       const profileData = {
         name: cred.user.displayName || 'User',
         currency: '₹',
         monthlyIncome: 0,
         photoURL: cred.user.photoURL || '',
         ...cleanRemote,
+        uid: cred.user.uid,
         email: cred.user.email,
         phoneNumber: phoneNumber || existingRemote?.phoneNumber || '',
         createdAt: existingRemote?.createdAt || new Date().toISOString(),
@@ -461,7 +465,9 @@ export function AuthProvider({ children }) {
     upsertUserProfile(user.uid, data).catch(() => {});
     if (isFirebaseConfigured && auth?.currentUser) {
       if (data.name) updateProfile(auth.currentUser, { displayName: data.name }).catch(() => {});
-      if (data.photoURL) updateProfile(auth.currentUser, { photoURL: data.photoURL }).catch(() => {});
+      if (data.photoURL && /^https?:\/\//i.test(data.photoURL)) {
+        updateProfile(auth.currentUser, { photoURL: data.photoURL }).catch(() => {});
+      }
     }
   };
 

@@ -17,7 +17,7 @@ router.get('/', async (req, res) => {
 
     // Get actual spending for each budget
     const start = new Date(currentYear, currentMonth - 1, 1);
-    const end = new Date(currentYear, currentMonth, 0, 23, 59, 59);
+    const end = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
 
     const spending = await Expense.aggregate([
       { $match: { user: req.user._id, date: { $gte: start, $lte: end } } },
