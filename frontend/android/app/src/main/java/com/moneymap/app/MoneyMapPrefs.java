@@ -14,6 +14,9 @@ public final class MoneyMapPrefs {
     private static final String KEY_PENDING_WEBHOOKS = "pending_webhook_queue";
     private static final String KEY_RECENT_DEDUPE = "recent_dedupe_events";
     private static final String KEY_CAPTURE_LOGS = "capture_diagnostic_logs";
+    private static final String KEY_CACHED_APK_VERSION = "cached_apk_version";
+    private static final String KEY_CACHED_APK_URL = "cached_apk_url";
+    private static final String KEY_CACHED_APK_BYTES = "cached_apk_bytes";
 
     private MoneyMapPrefs() {}
 
@@ -90,5 +93,33 @@ public final class MoneyMapPrefs {
 
     public static void setCaptureLogsJson(Context context, String jsonArray) {
         prefs(context).edit().putString(KEY_CAPTURE_LOGS, jsonArray == null ? "[]" : jsonArray).apply();
+    }
+
+    public static void setCachedApkMeta(Context context, String version, String url, long bytes) {
+        prefs(context).edit()
+            .putString(KEY_CACHED_APK_VERSION, version == null ? "" : version)
+            .putString(KEY_CACHED_APK_URL, url == null ? "" : url)
+            .putLong(KEY_CACHED_APK_BYTES, bytes)
+            .apply();
+    }
+
+    public static void clearCachedApkMeta(Context context) {
+        prefs(context).edit()
+            .remove(KEY_CACHED_APK_VERSION)
+            .remove(KEY_CACHED_APK_URL)
+            .remove(KEY_CACHED_APK_BYTES)
+            .apply();
+    }
+
+    public static String getCachedApkVersion(Context context) {
+        return prefs(context).getString(KEY_CACHED_APK_VERSION, "");
+    }
+
+    public static String getCachedApkUrl(Context context) {
+        return prefs(context).getString(KEY_CACHED_APK_URL, "");
+    }
+
+    public static long getCachedApkBytes(Context context) {
+        return prefs(context).getLong(KEY_CACHED_APK_BYTES, 0L);
     }
 }

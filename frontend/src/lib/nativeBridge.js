@@ -28,6 +28,7 @@ export async function getNativeStatus() {
       isNative: false,
       hasNotificationAccess: false,
       hasSmsPermission: false,
+      hasContactsPermission: false,
       hasUsageAccess: false,
       hasPostNotifications: true,
       autoTrackEnabled: false,
@@ -77,6 +78,11 @@ export async function requestNativeSmsPermission() {
   return MoneyMapNative.requestSmsPermission();
 }
 
+export async function requestNativeContactsPermission() {
+  if (!isNativeAndroid()) return { granted: false };
+  return MoneyMapNative.requestContactsPermission();
+}
+
 export async function setNativeAppGuard(enabled) {
   if (!isNativeAndroid()) return;
   return MoneyMapNative.setAppGuardEnabled({ enabled });
@@ -124,19 +130,54 @@ export async function getNativeDiagnostics() {
   return { ...res, logs: Array.isArray(logs) ? logs : [] };
 }
 
-export async function installNativeApkUpdate(apkUrl, onProgress) {
-  if (!isNativeAndroid()) return { started: false };
+export async function downloadNativeApkUpdate(apkUrl, version, onProgress) {
+  if (!isNativeAndroid()) return { downloaded: false };
   let listener = null;
   if (typeof onProgress === 'function') {
     listener = await MoneyMapNative.addListener('apkDownloadProgress', (data) => {
-      if (typeof data?.percent === 'number') onProgress(data.percent);
+      if (data && (typeof data.percent === 'number' || typeof data.downloadedBytes === 'number')) {
+        onProgress(data.percent ?? -1, data);
+      }
     });
   }
   try {
-    return await MoneyMapNative.installApkUpdate({ apkUrl });
+    return await MoneyMapNative.downloadApkUpdate({ apkUrl, version: version || '' });
   } finally {
     if (listener && typeof listener.remove === 'function') {
       listener.remove().catch(() => {});
     }
+  }
+}
+
+export async function installNativeApkUpdate(apkUrl, onProgress, version = '') {
+  if (!isNativeAndroid()) return { started: false };
+  let listener = null;
+  if (typeof onProgress === 'function') {
+    listener = await MoneyMapNative.addListener('apkDownloadProgress', (data) => {
+      if (data && (typeof data.percent === 'number' || typeof data.downloadedBytes === 'number')) {
+        onProgress(data.percent ?? -1, data);
+      }
+    });
+  }
+  try {
+    return await MoneyMapNative.installApkUpdate({ apkUrl, version: version || '' });
+  } finally {
+    if (listener && typeof listener.remove === 'function') {
+      listener.remove().catch(() => {});
+    }
+  }
+}
+
+export async function onApkInstallState(callback) {
+  if (!isNativeAndroid() || typeof callback !== 'function') return () => {};
+  try {
+    const handle = await MoneyMapNative.addListener('apkInstallState', callback);
+    return () => {
+      if (handle && typeof handle.remove === 'function') {
+        handle.remove().catch(() => {});
+      }
+    };
+  } catch {
+    return () => {};
   }
 }

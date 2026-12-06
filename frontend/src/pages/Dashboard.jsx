@@ -5,6 +5,8 @@ import { useAuth } from '../context/AuthContext';
 import { subscribeToExpenses, subscribeToBudgets } from '../lib/firestore';
 import { CATEGORIES, formatCurrency } from '../lib/constants';
 import { buildBudgetAlert } from '../lib/budgetAlerts';
+import { findNameVariantGroups, isOpeningBalanceEntry, isReconciliationEntry, isSelfTransferEntry } from '../lib/balanceEngine';
+import BankBalanceCard from '../components/BankBalanceCard';
 import SpendingCalendar from '../components/SpendingCalendar';
 import TransactionRow from '../components/TransactionRow';
 
@@ -33,10 +35,20 @@ function StatCard({ icon, label, value, sub, subColor = 'text-gray-500', bgColor
 }
 
 export default function Dashboard() {
-  const { user, displayName, monthlyIncome, currency } = useAuth();
+  const { user, profile, displayName, monthlyIncome, currency } = useAuth();
   const [loading, setLoading] = useState(true);
   const [rawBudgets, setRawBudgets] = useState([]);
   const [allExpenses, setAllExpenses] = useState([]);
+
+  const { autoAliasMap } = useMemo(
+    () => findNameVariantGroups(allExpenses, profile?.nameAliases),
+    [allExpenses, profile?.nameAliases]
+  );
+
+  const effectiveNameAliases = useMemo(
+    () => ({ ...autoAliasMap, ...(profile?.nameAliases || {}) }),
+    [autoAliasMap, profile?.nameAliases]
+  );
 
   useEffect(() => {
     if (!user?.uid) return undefined;
@@ -71,46 +83,52 @@ export default function Dashboard() {
     const prevYear = month === 1 ? year - 1 : year;
 
     const curTransactions = allExpenses.filter((e) => {
+      if (isOpeningBalanceEntry(e) || isReconciliationEntry(e) || isSelfTransferEntry(e)) return false;
       const d = new Date(e.date);
       return d.getMonth() + 1 === month && d.getFullYear() === year;
     });
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
     const curExpenses = curTransactions.filter((e) => e.type !== 'income');
     const curIncomes = curTransactions.filter((e) => e.type === 'income');
-    const curTotal = curExpenses.reduce((s, e) => s + e.amount, 0);
-    const curIncomeTotal = curIncomes.reduce((s, e) => s + e.amount, 0);
+    const curTotal = round2(curExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+    const curIncomeTotal = round2(curIncomes.reduce((s, e) => s + (Number(e.amount) || 0), 0));
 
     const byCategory = {};
     curExpenses.forEach((e) => {
       if (!byCategory[e.category]) byCategory[e.category] = { total: 0, count: 0 };
-      byCategory[e.category].total += e.amount;
+      byCategory[e.category].total = round2(byCategory[e.category].total + (Number(e.amount) || 0));
       byCategory[e.category].count += 1;
     });
     const statsArr = Object.entries(byCategory)
       .map(([cat, v]) => ({ _id: cat, ...v }))
       .sort((a, b) => b.total - a.total);
 
-    const prevTotal = allExpenses
-      .filter((e) => {
-        if (e.type === 'income') return false;
-        const d = new Date(e.date);
-        return d.getMonth() + 1 === prevMonth && d.getFullYear() === prevYear;
-      })
-      .reduce((s, e) => s + e.amount, 0);
+    const prevTotal = round2(
+      allExpenses
+        .filter((e) => {
+          if (e.type === 'income' || isOpeningBalanceEntry(e) || isReconciliationEntry(e) || isSelfTransferEntry(e)) return false;
+          const d = new Date(e.date);
+          return d.getMonth() + 1 === prevMonth && d.getFullYear() === prevYear;
+        })
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0)
+    );
 
     const todayStr = now.toDateString();
-    const todaySum = curExpenses
-      .filter((e) => new Date(e.date).toDateString() === todayStr)
-      .reduce((s, e) => s + e.amount, 0);
+    const todaySum = round2(
+      curExpenses
+        .filter((e) => new Date(e.date).toDateString() === todayStr)
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0)
+    );
 
     const sevenDaysAgo = new Date();
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
     const dayMap = {};
     allExpenses.forEach((e) => {
-      if (e.type === 'income') return;
+      if (e.type === 'income' || isOpeningBalanceEntry(e) || isReconciliationEntry(e) || isSelfTransferEntry(e)) return;
       const d = new Date(e.date);
       if (d >= sevenDaysAgo) {
-        const key = d.toISOString().split('T')[0];
-        dayMap[key] = (dayMap[key] || 0) + e.amount;
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        dayMap[key] = round2((dayMap[key] || 0) + (Number(e.amount) || 0));
       }
     });
 
@@ -122,7 +140,7 @@ export default function Dashboard() {
       lastMonth: prevTotal,
       todayTotal: todaySum,
       weekly: Object.entries(dayMap).map(([_id, total]) => ({ _id, total })),
-      recent: allExpenses.slice(0, 5),
+      recent: allExpenses.filter((e) => !isOpeningBalanceEntry(e)).slice(0, 5),
       budgets: rawBudgets.map((b) => ({
         ...b,
         spent: spendMap[b.category] || 0,
@@ -153,7 +171,7 @@ export default function Dashboard() {
   }));
 
   const areaData = weekly.map((d) => ({
-    day:    new Date(d._id).toLocaleDateString('en-IN', { weekday: 'short' }),
+    day:    new Date(`${d._id}T12:00:00`).toLocaleDateString('en-IN', { weekday: 'short' }),
     amount: d.total,
   }));
 
@@ -227,6 +245,9 @@ export default function Dashboard() {
           </div>
         </div>
       )}
+
+      {/* Live Available Bank Balance Card */}
+      <BankBalanceCard uid={user?.uid} allTransactions={allExpenses} currency={currency} />
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -343,6 +364,7 @@ export default function Dashboard() {
                   key={e.id}
                   transaction={e}
                   currency={currency}
+                  nameAliases={effectiveNameAliases}
                   compact
                   showDivider={idx < recent.length - 1}
                 />

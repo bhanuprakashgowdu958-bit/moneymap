@@ -21,7 +21,7 @@ const GMAIL_QUERY =
   'newer_than:14d -category:promotions -category:social (debited OR credited OR "a/c" OR "account" OR "upi" OR "transaction" OR "paid to" OR "received from" OR "spent on" OR "card ending")';
 
 const EMAIL_NOISE_RE =
-  /\b(?:is\s+your\s+otp|otp\s+(?:is|for)|one\s*time\s*password|verification\s*code|pre-?approved\s+loan|apply\s+now|has\s+requested\s+(?:rs|inr|₹)|collect\s+request|transaction\s+failed|payment\s+failed|declined|unsuccessful)\b/i;
+  /\b(?:is\s+your\s+otp|otp\s+(?:is|for)|one\s*time\s*password|verification\s*code|pre-?approved\s+loan|apply\s+now|has\s+requested\s+(?:rs|inr|₹)|collect\s+request|transaction\s+failed|payment\s+failed|declined|unsuccessful|cancelled|canceled|will\s+be\s+credited|to\s+be\s+credited|mandate\s+(?:created|approved)|autopay\s+(?:created|registered)|bill\s+due|minimum\s+due|scratch\s+card|cashback\s+offer|up\s*to\s+(?:rs\.?|inr|₹)|upto\s+(?:rs\.?|inr|₹)|lucky\s+draw)\b/i;
 
 let lastAutoSyncAttemptAt = 0;
 let inFlightSyncPromise = null;
@@ -245,8 +245,12 @@ export async function fetchGmailTransactions() {
           : (subject || 'Bank Alert').replace(/^(?:alert:?|transaction:?)\s*/i, '').slice(0, 40),
         counterparty: parsed.counterparty || '',
         accountHint: parsed.accountHint || '',
+        isCreditCard: Boolean(parsed.isCreditCard),
         category: parsed.category || 'other',
         paymentMethod: parsed.paymentMethod || 'upi',
+        reason: parsed.reason || '',
+        rawAlert: parsed.rawAlert || snippet || '',
+        rawSms: parsed.rawSms || combinedText.slice(0, 500),
         source: 'gmail',
       });
     } catch (e) {
@@ -309,9 +313,12 @@ export async function importGmailTransactions(transactions, userId, webhookToken
           importedSet.add(t.emailId);
           continue;
         }
-        if (res.status >= 400 && res.status < 500) {
+        if (res.status === 400 || res.status === 422) {
           // Non-retryable parse/filter response from webhook: mark processed so we don't loop
           importedSet.add(t.emailId);
+          continue;
+        }
+        if (res.status >= 400 && res.status < 500) {
           continue;
         }
       }
@@ -322,10 +329,14 @@ export async function importGmailTransactions(transactions, userId, webhookToken
         title: t.title,
         counterparty: t.counterparty || '',
         accountHint: t.accountHint || '',
+        ...(t.isCreditCard ? { isCreditCard: true } : {}),
         amount: Number(t.amount),
         category: t.category,
         date: t.date || new Date().toISOString(),
         paymentMethod: t.paymentMethod || 'upi',
+        reason: t.reason ? `Bank Email · ${t.reason}` : '',
+        rawAlert: t.rawAlert || t.snippet || '',
+        rawSms: t.rawSms || t.combinedText?.slice(0, 500) || '',
         note: `📧 Auto-detected from Bank Email (${t.from || 'Gmail Alert'})`,
         isRecurring: false,
         source: 'gmail',
@@ -392,8 +403,11 @@ export async function syncGmailTransactionsNow({
     );
 
     if (fetched.scannedIds.length > 0) {
+      const candidateIds = new Set(fetched.items.map((item) => item.emailId));
       const syncedSet = readSyncedSet();
-      for (const id of fetched.scannedIds) syncedSet.add(id);
+      for (const id of fetched.scannedIds) {
+        if (!candidateIds.has(id)) syncedSet.add(id);
+      }
       writeSyncedSet(syncedSet);
     }
 

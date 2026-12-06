@@ -1,10 +1,15 @@
 package com.moneymap.app;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.provider.ContactsContract;
 import android.util.Log;
+import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -31,7 +36,8 @@ import java.util.regex.Pattern;
  */
 public final class MoneyMapExpenseWebhook {
     private static final String TAG = "MoneyMapWebhook";
-    private static final long DEDUPE_WINDOW_MS = 90_000L;
+    private static final long DEDUPE_WINDOW_MS = 180_000L;
+    private static final long EXACT_DEDUPE_WINDOW_MS = 15L * 60_000L;
     private static final long MAX_QUEUE_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final int MAX_QUEUE_SIZE = 50;
 
@@ -47,7 +53,17 @@ public final class MoneyMapExpenseWebhook {
     );
 
     private static final Pattern CREDIT_SIGNAL = Pattern.compile(
-        "(?:credited|received|deposited|paid\\s+you|sent\\s+you|(?:paid|sent|transferred)\\s+(?:(?:rs\\.?|inr|₹)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+)?to\\s+you\\b|credit\\s+(?:of|to|in)|cr\\.?\\s*(?:to|by|in)|[0-9]\\s*cr\\.?\\b)",
+        "(?:credited|received|deposited|paid\\s+you|sent\\s+you|(?:paid|sent|transferred|credited|deposited)\\s+(?:(?:rs\\.?|inr|₹)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+)?(?:to|in|into)\\s+(?:you\\b|your\\s+(?:[A-Za-z0-9&.'-]+\\s+){0,3}(?:a/c|ac\\.?|acct|account|bank|wallet)\\b)|(?:paid|sent|payment(?:\\s+of\\s+(?:rs\\.?|inr|₹)?\\s*[0-9,.]+)?)\\s+(?:by|from)\\s+(?!(?:card|upi|net\\s*banking|wallet|cash|your|a/c|ac\\.?|acct|account|self)\\b)[A-Za-z]+|credit\\s+(?:of|to|in)|(?:neft|imps|rtgs|upi|amt|amount|salary)\\s*[-/]?\\s*(?:cr\\.?|credit)\\b|cr\\.?\\s*(?:to|by|in|of|rs|inr|₹)|[0-9,.]+(?:/-)?\\s*cr\\.?\\b)",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern EXPLICIT_OWN_CREDIT_SIGNAL = Pattern.compile(
+        "\\b(?:(?:credited|deposited|sent|transferred|paid)\\s+(?:(?:rs\\.?|inr|₹)\\s*[0-9,.]+\\s+)?(?:to|in|into)\\s+(?:your\\s+(?:[A-Za-z0-9&.'-]+\\s+){0,3}(?:a/c|ac\\.?|acct|account|bank|wallet)\\b|you\\b)|(?:your\\s+(?:[A-Za-z0-9&.'-]+\\s+){0,3}(?:a/c|ac\\.?|acct|account|bank|wallet)\\s*(?:no\\.?)?\\s*(?:[*xX•]+\\d+|\\d+)?\\s*(?:is|has\\s+been)?\\s*(?:credited|deposited)))\\b",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern YOUR_OWN_DEBIT_SIGNAL = Pattern.compile(
+        "\\byour\\b[^.]{0,40}\\bdebited\\b|\\bdebited\\s+(?:from|by)\\s+your\\b",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -62,7 +78,7 @@ public final class MoneyMapExpenseWebhook {
     );
 
     private static final Pattern CONFIRMED_TXN_SIGNAL = Pattern.compile(
-        "(?:\\b(?:debited|credited|deposited|withdrawn|deducted|charged|spent)\\b[\\s\\S]*(?:\\b(?:a/c|ac\\.?|acct|account|card|upi|vpa|mob\\s*bk|neft|imps|rtgs|trf|ref|rs\\.?|inr)\\b|₹)|\\b(?:paid|sent|transferred)\\s+(?:rs\\.?|inr|₹)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|via)\\b|\\breceived\\s+(?:rs\\.?|inr|₹)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+from\\b)",
+        "(?:\\b(?:debited|credited|deposited|withdrawn|deducted|charged|spent)\\b[\\s\\S]*(?:\\b(?:a/c|ac\\.?|acct|account|card|upi|vpa|mob\\s*bk|neft|imps|rtgs|trf|ref|rs\\.?|inr)\\b|₹)|\\b(?:paid|sent|transferred|received)\\s+(?:rs\\.?|inr|₹)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|via|from)\\b|\\breceived\\s+(?:rs\\.?|inr|₹)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+from\\b|\\b(?:neft|imps|rtgs|upi|amt|amount|salary)\\s*[-/]?\\s*(?:cr\\.?|credit)\\b)",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -224,7 +240,8 @@ public final class MoneyMapExpenseWebhook {
         String sourceTag = (sourcePackage != null && !sourcePackage.isEmpty()) ? sourcePackage : "SMS_BROADCAST";
         long now = System.currentTimeMillis();
         String dedupeKey = buildDedupeKey(rawText, sourcePackage);
-        if (isDuplicateAndRecord(appCtx, dedupeKey, now)) {
+        String exactKey = buildExactFingerprintKey(rawText);
+        if (isDuplicateAndRecord(appCtx, dedupeKey, exactKey, now)) {
             appendDiagnosticLog(appCtx, sourceTag, "DEDUPED_LIVE", rawText);
             if (onComplete != null) onComplete.run();
             return;
@@ -240,6 +257,13 @@ public final class MoneyMapExpenseWebhook {
 
         EXECUTOR.execute(() -> {
             try {
+                String matchedContact = resolvePhoneContactName(appCtx, rawText, safeTitle, safeBody, sourcePackage);
+                if (matchedContact != null && !matchedContact.isEmpty()) {
+                    try {
+                        payload.put("contactName", matchedContact);
+                    } catch (Exception ignored) {}
+                }
+
                 String webhookUrl = MoneyMapPrefs.getWebhookUrl(appCtx);
                 if (webhookUrl == null || webhookUrl.isEmpty()) {
                     enqueuePending(appCtx, payload);
@@ -265,14 +289,20 @@ public final class MoneyMapExpenseWebhook {
         });
     }
 
-    private static String extractAmountString(String text) {
+    private static final Pattern BALANCE_TAIL_STRIP = Pattern.compile(
+        "\\b(?:avl\\.?\\s*bal(?:ance)?|avbl\\.?\\s*bal(?:ance)?|avail(?:able)?\\s*bal(?:ance)?|clear\\s*bal(?:ance)?|closing\\s*bal(?:ance)?|total\\s*bal(?:ance)?|ledger\\s*bal(?:ance)?|updated?\\s*bal(?:ance)?|rem(?:aining)?\\s*bal(?:ance)?|net\\s*bal(?:ance)?|curr(?:ent)?\\s*bal(?:ance)?|avl\\.?\\s*(?:credit\\s*)?limit|available\\s*(?:credit\\s*)?limit)\\b[\\s\\S]*$",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static String extractFirstAmountMatch(String input) {
+        if (input == null || input.isEmpty()) return null;
         Pattern[] patterns = {
             AMOUNT_SIGNAL_CURRENCY_PREFIX,
             AMOUNT_SIGNAL_AFTER_VERB,
             AMOUNT_SIGNAL_CURRENCY_SUFFIX
         };
         for (Pattern p : patterns) {
-            Matcher m = p.matcher(text);
+            Matcher m = p.matcher(input);
             if (m.find() && m.group(1) != null) {
                 try {
                     String raw = m.group(1).replace(",", "");
@@ -286,7 +316,24 @@ public final class MoneyMapExpenseWebhook {
         return null;
     }
 
-    private static boolean isDuplicateAndRecord(Context context, String dedupeKey, long now) {
+    private static String extractAmountString(String text) {
+        String searchText = text == null ? "" : BALANCE_TAIL_STRIP.matcher(text).replaceFirst("").trim();
+        if (searchText.isEmpty()) searchText = text == null ? "" : text;
+        String found = extractFirstAmountMatch(searchText);
+        if (found != null) return found;
+
+        // Allow standalone bank balance summary SMS (e.g. "Dear Customer, Available Balance in A/c XX7607 is Rs.15,677.50")
+        if (text != null
+            && !DEBIT_SIGNAL.matcher(text).find()
+            && !CREDIT_SIGNAL.matcher(text).find()
+            && GENERIC_BANK_SIGNAL.matcher(text).find()
+            && BALANCE_TAIL_STRIP.matcher(text).find()) {
+            return extractFirstAmountMatch(text);
+        }
+        return null;
+    }
+
+    private static boolean isDuplicateAndRecord(Context context, String dedupeKey, String exactKey, long now) {
         synchronized (DEDUPE_LOCK) {
             try {
                 JSONObject map = new JSONObject(MoneyMapPrefs.getRecentDedupeJson(context));
@@ -295,24 +342,43 @@ public final class MoneyMapExpenseWebhook {
                 while (keys.hasNext()) {
                     String k = keys.next();
                     long ts = map.optLong(k, 0L);
-                    if ((now - ts) < DEDUPE_WINDOW_MS * 2) {
+                    long retention = k.startsWith("fp:") ? EXACT_DEDUPE_WINDOW_MS : DEDUPE_WINDOW_MS * 2;
+                    if ((now - ts) < retention) {
                         pruned.put(k, ts);
                     }
                 }
 
-                long previous = pruned.optLong(dedupeKey, 0L);
-                if (previous > 0L && (now - previous) < DEDUPE_WINDOW_MS) {
+                long previousChannel = pruned.optLong(dedupeKey, 0L);
+                long previousExact = exactKey != null ? pruned.optLong(exactKey, 0L) : 0L;
+                if ((previousChannel > 0L && (now - previousChannel) < DEDUPE_WINDOW_MS)
+                    || (previousExact > 0L && (now - previousExact) < EXACT_DEDUPE_WINDOW_MS)) {
                     MoneyMapPrefs.setRecentDedupeJson(context, pruned.toString());
                     return true;
                 }
 
                 pruned.put(dedupeKey, now);
+                if (exactKey != null) {
+                    pruned.put(exactKey, now);
+                }
                 MoneyMapPrefs.setRecentDedupeJson(context, pruned.toString());
                 return false;
             } catch (Exception e) {
                 return false;
             }
         }
+    }
+
+    private static final Pattern UPI_REF_12_PATTERN = Pattern.compile("\\b(\\d{12})\\b");
+
+    private static String buildExactFingerprintKey(String rawText) {
+        if (rawText == null) return null;
+        Matcher m = UPI_REF_12_PATTERN.matcher(rawText);
+        if (m.find() && m.group(1) != null) {
+            return "fp:utr:" + m.group(1);
+        }
+        String normalized = rawText.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+        if (normalized.length() < 10) return null;
+        return "fp:txt:" + normalized.hashCode() + ":" + normalized.length();
     }
 
     private static JSONObject buildPayload(
@@ -339,6 +405,90 @@ public final class MoneyMapExpenseWebhook {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static String resolvePhoneContactName(
+        Context context,
+        String rawText,
+        String notificationTitle,
+        String notificationText,
+        String sourcePackage
+    ) {
+        if (context == null || rawText == null) return null;
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+
+        boolean isSms = isSmsChannel(sourcePackage);
+        String hayLower = rawText.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+        String titleLower = notificationTitle == null
+            ? ""
+            : notificationTitle.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+        String bodyLower = notificationText == null
+            ? ""
+            : notificationText.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+
+        List<String> exactMatches = new ArrayList<>();
+        List<String> prefixMatches = new ArrayList<>();
+
+        try (Cursor cursor = context.getContentResolver().query(
+            ContactsContract.Contacts.CONTENT_URI,
+            new String[] { ContactsContract.Contacts.DISPLAY_NAME_PRIMARY },
+            null,
+            null,
+            null
+        )) {
+            if (cursor == null) return null;
+            int idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY);
+            if (idx < 0) return null;
+
+            while (cursor.moveToNext()) {
+                String name = cursor.getString(idx);
+                if (name == null) continue;
+                String cleaned = name.replaceAll("\\s+", " ").trim();
+                if (cleaned.length() < 3) continue;
+                String lowerName = cleaned.toLowerCase(Locale.ROOT);
+
+                // Exact whole-phrase match in title or body (works for "Tharun PG Chennai" or "Tharu")
+                if ((!isSms && !titleLower.isEmpty() && titleLower.equals(lowerName))
+                    || hayLower.contains(" " + lowerName + " ")
+                    || hayLower.endsWith(" " + lowerName)
+                    || (!bodyLower.isEmpty() && bodyLower.contains(lowerName))) {
+                    if (!exactMatches.contains(cleaned)) {
+                        exactMatches.add(cleaned);
+                    }
+                    continue;
+                }
+
+                // Unambiguous first-name / prefix token match against Bank SMS KYC name (e.g. "Tharun PG Chennai" vs "THARUN KUMAR REDDY BOBIT")
+                String[] cWords = lowerName.split("\\s+");
+                String first = cWords.length > 0 ? cWords[0].replaceAll("[^a-z0-9]", "") : "";
+                if (first.length() >= 4 && hayLower.matches(".*\\b" + Pattern.quote(first) + "[a-z0-9]*\\b.*")) {
+                    if (!prefixMatches.contains(cleaned)) {
+                        prefixMatches.add(cleaned);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+
+        if (exactMatches.size() == 1) {
+            return exactMatches.get(0);
+        }
+        if (exactMatches.size() > 1) {
+            // Prefer the most specific (longest) exact contact match
+            String best = exactMatches.get(0);
+            for (String m : exactMatches) {
+                if (m.length() > best.length()) best = m;
+            }
+            return best;
+        }
+        if (prefixMatches.size() == 1) {
+            return prefixMatches.get(0);
+        }
+        return null;
     }
 
     private static boolean isNetworkAvailable(Context context) {
@@ -458,8 +608,10 @@ public final class MoneyMapExpenseWebhook {
 
     private static String buildDedupeKey(String text, String sourcePackage) {
         boolean hasIncomeSignal = CREDIT_SIGNAL.matcher(text).find();
+        boolean hasExplicitOwnCredit = EXPLICIT_OWN_CREDIT_SIGNAL.matcher(text).find();
+        boolean hasYourDebit = YOUR_OWN_DEBIT_SIGNAL.matcher(text).find();
         boolean hasAccountDebit = ACCOUNT_DEBIT_SIGNAL.matcher(text).find();
-        boolean isIncome = hasIncomeSignal && !hasAccountDebit;
+        boolean isIncome = (hasExplicitOwnCredit && !hasYourDebit) || (hasIncomeSignal && !hasAccountDebit);
         String dir = isIncome ? "cr:" : "dr:";
         String channel = isSmsChannel(sourcePackage) ? "sms:" : "app:";
         String amt = extractAmountString(text);
@@ -525,8 +677,8 @@ public final class MoneyMapExpenseWebhook {
             URL url = new URL(webhookUrl);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(10000);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(20000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
 

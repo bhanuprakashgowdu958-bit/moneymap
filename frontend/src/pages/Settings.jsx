@@ -11,6 +11,7 @@ import {
   setNativeAutoTrack,
   setNativeSmsAutoTrack,
   requestNativeSmsPermission,
+  requestNativeContactsPermission,
   setNativeAppGuard,
   openNotificationAccessSettings,
   openUsageAccessSettings,
@@ -19,8 +20,11 @@ import {
   getNativeDiagnostics,
 } from '../lib/nativeBridge';
 import {
+  applyOtaUpdate,
   checkAndPrepareOtaUpdate,
   getCurrentWebVersion,
+  getStagedUpdateInfo,
+  OTA_STATE_EVENT,
   triggerOtaPrompt,
 } from '../lib/otaUpdater';
 import {
@@ -51,6 +55,7 @@ export default function Settings() {
   const [nativeDiag, setNativeDiag] = useState(null);
   const [showDiagLogs, setShowDiagLogs] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [stagedUpdate, setStagedUpdate] = useState(() => getStagedUpdateInfo());
   const [gmailState, setGmailState] = useState(() => getGmailSyncState());
   const [syncingGmail, setSyncingGmail] = useState(false);
   const fileInputRef = useRef(null);
@@ -83,9 +88,12 @@ export default function Settings() {
     const onResume = () => refreshNativeStatus();
     window.addEventListener('focus', onResume);
     document.addEventListener('visibilitychange', onResume);
+    const onOtaState = (e) => setStagedUpdate(e.detail || null);
+    window.addEventListener(OTA_STATE_EVENT, onOtaState);
     return () => {
       window.removeEventListener('focus', onResume);
       document.removeEventListener('visibilitychange', onResume);
+      window.removeEventListener(OTA_STATE_EVENT, onOtaState);
     };
   }, [onAndroidApp, refreshNativeStatus]);
 
@@ -458,6 +466,37 @@ export default function Settings() {
                 ) : (
                   <p className="text-xs text-emerald-700 font-semibold">✅ Direct SMS Permission Active</p>
                 )}
+              </div>
+
+              {/* Toggle: Contacts Name Matching (Optional) */}
+              <div className="p-3.5 bg-white rounded-xl border border-gray-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-gray-900">Use Phone Contacts for Names</p>
+                    <p className="text-xs text-gray-500 mt-0.5">
+                      Shows your saved Contact name (e.g. &ldquo;Tharun PG Chennai&rdquo;) when saved in Contacts; otherwise uses Bank SMS KYC name
+                    </p>
+                  </div>
+                  {nativeStatus?.hasContactsPermission ? (
+                    <span className="text-xs text-emerald-700 font-semibold flex-shrink-0">✅ Active</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const perm = await requestNativeContactsPermission();
+                        refreshNativeStatus();
+                        if (perm?.granted) {
+                          toast.success('Contact name matching enabled! 📒');
+                        } else {
+                          toast.error('Contacts permission not granted. Using Bank SMS KYC names.');
+                        }
+                      }}
+                      className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 flex-shrink-0"
+                    >
+                      Allow Contacts
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Toggle 1: Notification Auto-Track */}
@@ -1001,38 +1040,57 @@ export default function Settings() {
             <div>
               <h2 className="text-base font-semibold text-gray-900">App Updates</h2>
               <p className="text-xs text-gray-500 mt-0.5">
-                Version <span className="font-mono font-semibold text-gray-700">{getCurrentWebVersion()}</span> · Updates install automatically inside MoneyMap
+                Version <span className="font-mono font-semibold text-gray-700">{getCurrentWebVersion()}</span>
+                {nativeStatus?.appVersionName ? (
+                  <span className="text-gray-400"> · Android {nativeStatus.appVersionName}</span>
+                ) : null}
+                {' '}· Updates download silently in the background
               </p>
-            </div>
-            <button
-              type="button"
-              disabled={checkingUpdate}
-              onClick={async () => {
-                setCheckingUpdate(true);
-                try {
-                  const res = await checkAndPrepareOtaUpdate();
-                  if (res.status === 'ready' || res.status === 'native_required') {
-                    triggerOtaPrompt(res);
-                  } else {
-                    toast.success("You're on the latest version ✅");
-                  }
-                } catch {
-                  toast.error('Could not check for updates. Check your internet connection.');
-                } finally {
-                  setCheckingUpdate(false);
-                }
-              }}
-              className="btn-secondary text-sm flex items-center justify-center gap-2 whitespace-nowrap"
-            >
-              {checkingUpdate ? (
-                <>
-                  <span className="w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full animate-spin" />
-                  Checking...
-                </>
-              ) : (
-                '🔄 Check for Updates'
+              {stagedUpdate?.bundle?.id && (
+                <p className="text-xs text-emerald-700 font-medium mt-1">
+                  Update {stagedUpdate.remote?.version} downloaded · Ready to restart (or auto-applies on exit)
+                </p>
               )}
-            </button>
+            </div>
+            {stagedUpdate?.bundle?.id ? (
+              <button
+                type="button"
+                onClick={() => applyOtaUpdate(stagedUpdate.bundle.id)}
+                className="btn-primary text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                🔄 Restart to Update
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={async () => {
+                  setCheckingUpdate(true);
+                  try {
+                    const res = await checkAndPrepareOtaUpdate();
+                    if (res.status === 'ready' || res.status === 'native_required') {
+                      triggerOtaPrompt(res);
+                    } else {
+                      toast.success("You're on the latest version ✅");
+                    }
+                  } catch {
+                    toast.error('Could not check for updates. Check your internet connection.');
+                  } finally {
+                    setCheckingUpdate(false);
+                  }
+                }}
+                className="btn-secondary text-sm flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                {checkingUpdate ? (
+                  <>
+                    <span className="w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full animate-spin" />
+                    Checking...
+                  </>
+                ) : (
+                  '🔄 Check for Updates'
+                )}
+              </button>
+            )}
           </div>
         </div>
       )}

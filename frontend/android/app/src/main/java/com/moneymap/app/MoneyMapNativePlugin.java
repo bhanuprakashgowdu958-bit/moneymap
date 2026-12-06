@@ -2,9 +2,12 @@ package com.moneymap.app;
 
 import android.Manifest;
 import android.app.AppOpsManager;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -26,8 +29,10 @@ import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -44,6 +49,10 @@ import java.util.concurrent.Executors;
         @Permission(
             alias = "sms",
             strings = { Manifest.permission.RECEIVE_SMS }
+        ),
+        @Permission(
+            alias = "contacts",
+            strings = { Manifest.permission.READ_CONTACTS }
         )
     }
 )
@@ -159,24 +168,76 @@ public class MoneyMapNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    @SuppressWarnings("deprecation")
     public void getStatus(PluginCall call) {
+        Context ctx = getContext();
         JSObject ret = new JSObject();
         ret.put("isNative", true);
-        ret.put("hasNotificationAccess", hasNotificationListenerAccess(getContext()));
-        ret.put("hasSmsPermission", hasSmsPermission(getContext()));
-        ret.put("hasUsageAccess", hasUsageStatsAccess(getContext()));
-        ret.put("hasPostNotifications", hasPostNotificationPermission(getContext()));
-        ret.put("canRequestPackageInstalls", canInstallPackages(getContext()));
-        ret.put("autoTrackEnabled", MoneyMapPrefs.isAutoTrackEnabled(getContext()));
-        ret.put("smsAutoTrackEnabled", MoneyMapPrefs.isSmsAutoTrackEnabled(getContext()));
-        ret.put("appGuardEnabled", MoneyMapPrefs.isAppGuardEnabled(getContext()));
+        ret.put("hasNotificationAccess", hasNotificationListenerAccess(ctx));
+        ret.put("hasSmsPermission", hasSmsPermission(ctx));
+        ret.put("hasContactsPermission", hasContactsPermission(ctx));
+        ret.put("hasUsageAccess", hasUsageStatsAccess(ctx));
+        ret.put("hasPostNotifications", hasPostNotificationPermission(ctx));
+        ret.put("canRequestPackageInstalls", canInstallPackages(ctx));
+        ret.put("autoTrackEnabled", MoneyMapPrefs.isAutoTrackEnabled(ctx));
+        ret.put("smsAutoTrackEnabled", MoneyMapPrefs.isSmsAutoTrackEnabled(ctx));
+        ret.put("appGuardEnabled", MoneyMapPrefs.isAppGuardEnabled(ctx));
         ret.put("sdkInt", Build.VERSION.SDK_INT);
+        try {
+            PackageInfo info = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            if (info != null) {
+                ret.put("appVersionName", info.versionName != null ? info.versionName : "");
+                long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+                ret.put("appVersionCode", vCode);
+            }
+        } catch (Exception ignored) {}
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void downloadApkUpdate(PluginCall call) {
+        String apkUrl = call.getString("apkUrl", "");
+        String version = call.getString("version", "");
+        if (apkUrl == null || !apkUrl.startsWith("https://")) {
+            call.reject("Invalid APK download URL.");
+            return;
+        }
+
+        Context ctx = getContext().getApplicationContext();
+        APK_EXECUTOR.execute(() -> {
+            try {
+                File cached = getCachedApkIfValid(ctx, apkUrl, version);
+                if (cached != null) {
+                    long len = cached.length();
+                    emitDownloadProgress(100, len, len);
+                    JSObject ret = new JSObject();
+                    ret.put("downloaded", true);
+                    ret.put("cached", true);
+                    ret.put("totalBytes", len);
+                    call.resolve(ret);
+                    return;
+                }
+
+                File finalApk = downloadApkToCache(ctx, apkUrl, version);
+                long len = finalApk.length();
+                emitDownloadProgress(100, len, len);
+                JSObject ret = new JSObject();
+                ret.put("downloaded", true);
+                ret.put("cached", false);
+                ret.put("totalBytes", len);
+                call.resolve(ret);
+            } catch (Exception err) {
+                call.reject("APK download failed: " + (err.getMessage() != null ? err.getMessage() : "unknown error"));
+            }
+        });
     }
 
     @PluginMethod
     public void installApkUpdate(PluginCall call) {
         String apkUrl = call.getString("apkUrl", "");
+        String version = call.getString("version", "");
         if (apkUrl == null || !apkUrl.startsWith("https://")) {
             call.reject("Invalid APK download URL.");
             return;
@@ -196,17 +257,39 @@ public class MoneyMapNativePlugin extends Plugin {
             return;
         }
 
-        APK_EXECUTOR.execute(() -> downloadAndLaunchInstaller(ctx, apkUrl, call));
+        Context appCtx = ctx.getApplicationContext();
+        APK_EXECUTOR.execute(() -> downloadAndLaunchInstaller(appCtx, apkUrl, version, call));
     }
 
-    private void downloadAndLaunchInstaller(Context ctx, String apkUrl, PluginCall call) {
+    private File getCachedApkIfValid(Context ctx, String apkUrl, String version) {
+        File updatesDir = new File(ctx.getCacheDir(), "updates");
+        File finalApk = new File(updatesDir, "MoneyMap-update.apk");
+        if (!finalApk.exists() || !finalApk.isFile()) return null;
+
+        long fileLen = finalApk.length();
+        long expectedLen = MoneyMapPrefs.getCachedApkBytes(ctx);
+        String cachedUrl = MoneyMapPrefs.getCachedApkUrl(ctx);
+        String cachedVer = MoneyMapPrefs.getCachedApkVersion(ctx);
+
+        if (fileLen < MIN_APK_BYTES || expectedLen <= 0 || fileLen != expectedLen) {
+            return null;
+        }
+        if (version != null && !version.isEmpty() && !version.equals(cachedVer)) {
+            return null;
+        }
+        if (!apkUrl.equals(cachedUrl)) {
+            return null;
+        }
+        return finalApk;
+    }
+
+    private File downloadApkToCache(Context ctx, String apkUrl, String version) throws Exception {
         HttpURLConnection conn = null;
         File tempFile = null;
         try {
             File updatesDir = new File(ctx.getCacheDir(), "updates");
             if (!updatesDir.exists() && !updatesDir.mkdirs()) {
-                call.reject("Could not create update cache folder.");
-                return;
+                throw new IllegalStateException("Could not create update cache folder.");
             }
             tempFile = new File(updatesDir, "MoneyMap-update.apk.tmp");
             File finalApk = new File(updatesDir, "MoneyMap-update.apk");
@@ -214,13 +297,13 @@ public class MoneyMapNativePlugin extends Plugin {
             conn = openWithRedirects(apkUrl);
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
-                call.reject("APK download returned HTTP " + code);
-                return;
+                throw new IllegalStateException("APK download returned HTTP " + code);
             }
 
             long totalBytes = conn.getContentLengthLong();
             long downloaded = 0L;
             int lastPct = -1;
+            long lastBytesEmit = 0L;
 
             try (InputStream in = conn.getInputStream();
                  FileOutputStream out = new FileOutputStream(tempFile, false)) {
@@ -233,8 +316,11 @@ public class MoneyMapNativePlugin extends Plugin {
                         int pct = (int) Math.min(99, (downloaded * 100L) / totalBytes);
                         if (pct != lastPct) {
                             lastPct = pct;
-                            emitDownloadProgress(pct);
+                            emitDownloadProgress(pct, downloaded, totalBytes);
                         }
+                    } else if (downloaded - lastBytesEmit >= 128 * 1024L) {
+                        lastBytesEmit = downloaded;
+                        emitDownloadProgress(-1, downloaded, -1L);
                     }
                 }
                 out.flush();
@@ -242,38 +328,89 @@ public class MoneyMapNativePlugin extends Plugin {
 
             if (downloaded < MIN_APK_BYTES) {
                 if (tempFile.exists()) tempFile.delete();
-                call.reject("Downloaded file is too small to be a valid APK.");
-                return;
+                throw new IllegalStateException("Downloaded file is too small to be a valid APK.");
             }
 
             if (finalApk.exists()) finalApk.delete();
             if (!tempFile.renameTo(finalApk)) {
-                call.reject("Failed to prepare APK file.");
-                return;
+                throw new IllegalStateException("Failed to prepare APK file.");
             }
 
-            emitDownloadProgress(100);
+            MoneyMapPrefs.setCachedApkMeta(ctx, version, apkUrl, finalApk.length());
+            return finalApk;
+        } catch (Exception err) {
+            if (tempFile != null && tempFile.exists()) tempFile.delete();
+            throw err;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
 
-            Uri apkUri = FileProvider.getUriForFile(
-                ctx,
-                ctx.getPackageName() + ".fileprovider",
-                finalApk
-            );
+    private void downloadAndLaunchInstaller(Context ctx, String apkUrl, String version, PluginCall call) {
+        try {
+            File finalApk = getCachedApkIfValid(ctx, apkUrl, version);
+            if (finalApk == null) {
+                finalApk = downloadApkToCache(ctx, apkUrl, version);
+            }
+            emitDownloadProgress(100, finalApk.length(), finalApk.length());
 
-            Intent installIntent = new Intent(Intent.ACTION_VIEW);
-            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            ctx.startActivity(installIntent);
+            String installMode = "session";
+            try {
+                installWithPackageInstaller(ctx, finalApk);
+            } catch (Exception sessionErr) {
+                installMode = "intent";
+                // Fallback to legacy package installer intent on OEM ROMs if session fails
+                Uri apkUri = FileProvider.getUriForFile(
+                    ctx,
+                    ctx.getPackageName() + ".fileprovider",
+                    finalApk
+                );
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(installIntent);
+            }
 
             JSObject ret = new JSObject();
             ret.put("started", true);
             ret.put("needsPermission", false);
+            ret.put("mode", installMode);
             call.resolve(ret);
         } catch (Exception err) {
-            if (tempFile != null && tempFile.exists()) tempFile.delete();
             call.reject("APK update failed: " + (err.getMessage() != null ? err.getMessage() : "unknown error"));
-        } finally {
-            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void installWithPackageInstaller(Context ctx, File apkFile) throws Exception {
+        PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params =
+            new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(ctx.getPackageName());
+        params.setSize(apkFile.length());
+
+        int sessionId = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+            try (InputStream in = new FileInputStream(apkFile);
+                 OutputStream out = session.openWrite("moneymap_update.apk", 0, apkFile.length())) {
+                byte[] buffer = new byte[32 * 1024];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
+                session.fsync(out);
+            }
+
+            Intent statusIntent = new Intent(ctx, ApkInstallReceiver.class);
+            statusIntent.setAction(ApkInstallReceiver.ACTION_INSTALL_STATUS);
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                piFlags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent pendingIntent = PendingIntent.getBroadcast(ctx, sessionId, statusIntent, piFlags);
+
+            emitApkInstallState("installing", "");
+            session.commit(pendingIntent.getIntentSender());
         }
     }
 
@@ -304,10 +441,23 @@ public class MoneyMapNativePlugin extends Plugin {
         throw new IllegalStateException("Too many redirects while downloading APK.");
     }
 
-    private void emitDownloadProgress(int percent) {
+    private void emitDownloadProgress(int percent, long downloadedBytes, long totalBytes) {
         JSObject data = new JSObject();
         data.put("percent", percent);
+        data.put("downloadedBytes", downloadedBytes);
+        data.put("totalBytes", totalBytes);
         notifyListeners("apkDownloadProgress", data);
+    }
+
+    public static void emitApkInstallState(String state, String message) {
+        MoneyMapNativePlugin plugin = activePluginRef.get();
+        if (plugin == null) return;
+        JSObject data = new JSObject();
+        data.put("state", state);
+        if (message != null && !message.isEmpty()) {
+            data.put("message", message);
+        }
+        plugin.notifyListeners("apkInstallState", data);
     }
 
     private void cleanupOldApkCache() {
@@ -414,6 +564,24 @@ public class MoneyMapNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void requestContactsPermission(PluginCall call) {
+        if (hasContactsPermission(getContext())) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("contacts", call, "contactsPermCallback");
+    }
+
+    @PermissionCallback
+    private void contactsPermCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", getPermissionState("contacts") == PermissionState.GRANTED || hasContactsPermission(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void getDiagnostics(PluginCall call) {
         Context ctx = getContext();
         JSObject ret = new JSObject();
@@ -445,6 +613,11 @@ public class MoneyMapNativePlugin extends Plugin {
 
     private static boolean hasSmsPermission(Context context) {
         return ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static boolean hasContactsPermission(Context context) {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
             == PackageManager.PERMISSION_GRANTED;
     }
 

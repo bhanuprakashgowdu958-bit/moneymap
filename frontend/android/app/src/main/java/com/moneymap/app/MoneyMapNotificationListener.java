@@ -72,7 +72,9 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
         if (!isSmsApp && !isPaymentApp) return;
 
         Notification notification = sbn.getNotification();
-        if (notification == null || (notification.flags & Notification.FLAG_ONGOING_EVENT) != 0) {
+        if (notification == null
+            || (notification.flags & Notification.FLAG_ONGOING_EVENT) != 0
+            || (notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
             return;
         }
 
@@ -86,6 +88,7 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
         }
         String subText = charSeqToString(extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
         if (!subText.isEmpty()
+            && looksUsefulSubText(subText)
             && !text.toLowerCase(Locale.ROOT).contains(subText.toLowerCase(Locale.ROOT))
             && !title.toLowerCase(Locale.ROOT).contains(subText.toLowerCase(Locale.ROOT))) {
             text = (text + " " + subText).trim();
@@ -95,13 +98,14 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
             : (title + " " + text).trim();
         String senderForSmsCheck = title;
 
-        // Check MessagingStyle bundle array (used by Google Messages & grouped SMS alerts)
+        // Check ONLY the newest MessagingStyle message (never scan older thread messages when OTP arrives)
         if (!MoneyMapExpenseWebhook.looksLikeDebitExpense(combined)) {
             Parcelable[] msgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
-            if (msgs != null && msgs.length > 0) {
-                for (int i = msgs.length - 1; i >= 0; i--) {
-                    if (!(msgs[i] instanceof Bundle)) continue;
-                    Bundle msgBundle = (Bundle) msgs[i];
+            if (msgs != null && msgs.length > 0 && msgs[msgs.length - 1] instanceof Bundle) {
+                Bundle msgBundle = (Bundle) msgs[msgs.length - 1];
+                long msgTime = msgBundle.getLong("time", 0L);
+                boolean isFresh = msgTime <= 0L || (System.currentTimeMillis() - msgTime) <= 120_000L;
+                if (isFresh) {
                     String msgBody = charSeqToString(msgBundle.getCharSequence("text"));
                     String msgSender = charSeqToString(msgBundle.getCharSequence("sender"));
                     String msgCombined = (msgSender + " " + msgBody).trim();
@@ -110,28 +114,24 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
                         senderForSmsCheck = !msgSender.isEmpty() ? msgSender : title;
                         text = msgBody;
                         combined = msgCombined;
-                        break;
                     }
                 }
             }
         }
 
-        // Check InboxStyle line arrays if still not matched
+        // Check ONLY the newest InboxStyle line if still not matched
         if (!MoneyMapExpenseWebhook.looksLikeDebitExpense(combined)) {
             CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
             if (lines != null && lines.length > 0) {
-                for (int i = lines.length - 1; i >= 0; i--) {
-                    String line = charSeqToString(lines[i]);
-                    if (MoneyMapExpenseWebhook.looksLikeDebitExpense(line)) {
-                        int colonIdx = line.indexOf(':');
-                        if (isSmsApp && colonIdx > 0 && colonIdx < 24) {
-                            senderForSmsCheck = line.substring(0, colonIdx).trim();
-                        }
-                        title = "";
-                        text = line;
-                        combined = line;
-                        break;
+                String line = charSeqToString(lines[lines.length - 1]);
+                if (MoneyMapExpenseWebhook.looksLikeDebitExpense(line)) {
+                    int colonIdx = line.indexOf(':');
+                    if (isSmsApp && colonIdx > 0 && colonIdx < 24) {
+                        senderForSmsCheck = line.substring(0, colonIdx).trim();
                     }
+                    title = "";
+                    text = line;
+                    combined = line;
                 }
             }
         }
@@ -181,6 +181,18 @@ public class MoneyMapNotificationListener extends NotificationListenerService {
             || lowerPkg.contains("groww")
             || lowerPkg.contains("fampay")
             || lowerPkg.contains("tatadigital");
+    }
+
+    private static boolean looksUsefulSubText(String subText) {
+        String lower = subText.toLowerCase(Locale.ROOT);
+        return lower.contains("₹")
+            || lower.contains("rs")
+            || lower.contains("inr")
+            || lower.contains("a/c")
+            || lower.contains("acct")
+            || lower.contains("card")
+            || lower.contains("upi")
+            || lower.contains("••••");
     }
 
     private static String charSeqToString(CharSequence cs) {

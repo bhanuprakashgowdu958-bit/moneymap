@@ -3,6 +3,7 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import { useAuth } from '../context/AuthContext';
 import { subscribeToExpenses } from '../lib/firestore';
 import { CATEGORIES, formatCurrency } from '../lib/constants';
+import { isOpeningBalanceEntry, isReconciliationEntry, isSelfTransferEntry } from '../lib/balanceEngine';
 import toast from 'react-hot-toast';
 
 export default function Insights() {
@@ -33,34 +34,38 @@ export default function Insights() {
     const prevYear = month === 1 ? year - 1 : year;
 
     const curTransactions = allExpenses.filter((e) => {
+      if (isOpeningBalanceEntry(e) || isReconciliationEntry(e) || isSelfTransferEntry(e)) return false;
       const d = new Date(e.date);
       return d.getMonth() + 1 === month && d.getFullYear() === year;
     });
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
     const curExpenses = curTransactions.filter((e) => e.type !== 'income');
     const curIncomes = curTransactions.filter((e) => e.type === 'income');
 
     const byCategory = {};
     curExpenses.forEach((e) => {
       if (!byCategory[e.category]) byCategory[e.category] = { total: 0, count: 0 };
-      byCategory[e.category].total += e.amount;
+      byCategory[e.category].total = round2(byCategory[e.category].total + (Number(e.amount) || 0));
       byCategory[e.category].count += 1;
     });
     const curStats = Object.entries(byCategory)
       .map(([category, v]) => ({ _id: category, ...v }))
       .sort((a, b) => b.total - a.total);
 
-    const prevTotal = allExpenses
-      .filter((e) => {
-        if (e.type === 'income') return false;
-        const d = new Date(e.date);
-        return d.getMonth() + 1 === prevMonth && d.getFullYear() === prevYear;
-      })
-      .reduce((s, e) => s + e.amount, 0);
+    const prevTotal = round2(
+      allExpenses
+        .filter((e) => {
+          if (e.type === 'income' || isOpeningBalanceEntry(e) || isReconciliationEntry(e) || isSelfTransferEntry(e)) return false;
+          const d = new Date(e.date);
+          return d.getMonth() + 1 === prevMonth && d.getFullYear() === prevYear;
+        })
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0)
+    );
 
     return {
       stats: curStats,
-      total: curExpenses.reduce((s, e) => s + e.amount, 0),
-      incomeTotal: curIncomes.reduce((s, e) => s + e.amount, 0),
+      total: round2(curExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0)),
+      incomeTotal: round2(curIncomes.reduce((s, e) => s + (Number(e.amount) || 0), 0)),
       lastMonth: prevTotal,
     };
   }, [allExpenses, month, year]);

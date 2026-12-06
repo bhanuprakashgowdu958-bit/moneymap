@@ -154,6 +154,14 @@ export const INCOME_CATEGORIES = {
     bgColor: '#ecfdf5',
     textColor: '#047857',
     description: 'Gifts, reimbursements & other credits'
+  },
+  'opening-balance': {
+    label: 'Opening Balance',
+    icon: '🏦',
+    color: '#2563eb',
+    bgColor: '#eff6ff',
+    textColor: '#1d4ed8',
+    description: 'Starting bank or wallet balance'
   }
 };
 
@@ -216,26 +224,99 @@ function collapseRepeatedPhrase(value) {
  * Normalizes a transaction (expense or income, including legacy webhook records)
  * into clean counterparty display metadata for UI rows.
  */
-export function getTransactionDisplay(transaction) {
+export function getTransactionDisplay(transaction, nameAliases = null) {
   const isIncome = transaction?.type === 'income';
+  const isOpening = transaction?.category === 'opening-balance' || Boolean(transaction?.isOpeningBalance);
   const cat = getCategoryMeta(transaction?.category, transaction?.type);
   const paymentMeta = PAYMENT_METHODS.find((p) => p.value === transaction?.paymentMethod) || PAYMENT_METHODS[0];
 
   let rawName = collapseRepeatedPhrase(transaction?.counterparty || transaction?.title || '');
-  if (isIncome) {
+  if (isIncome && !isOpening) {
     rawName = collapseRepeatedPhrase(rawName.replace(/^from\s+/i, '').trim());
+  }
+  rawName = rawName.replace(/\bPg\b/g, 'PG');
+  const originalName = rawName;
+  if (nameAliases && !isOpening && !/^self\s+transfer/i.test(rawName)) {
+    const vpaKey = String(transaction?.vpa || '').trim().toLowerCase();
+    const rawKey = rawName.trim().toLowerCase();
+    const aliased = (vpaKey && nameAliases[vpaKey]) || (rawKey && nameAliases[rawKey]);
+    if (aliased) {
+      rawName = aliased.replace(/\bPg\b/g, 'PG');
+    }
   }
   if (!rawName || ['you', 'your', 'yours'].includes(rawName.toLowerCase())) {
     rawName = cat?.label || (isIncome ? 'UPI Transfer' : 'Expense');
   }
 
+  const wasAliased = Boolean(originalName && rawName && originalName !== rawName);
   return {
     isIncome,
+    isOpening,
     cat,
     paymentMeta,
-    directionLabel: isIncome ? 'Received from' : 'Paid to',
-    railLabel: isIncome ? 'Credited to' : 'Debited from',
-    railSource: transaction?.accountHint || paymentMeta.label,
+    directionLabel: isOpening ? 'Starting Balance' : (isIncome ? 'Received from' : 'Paid to'),
+    railLabel: isOpening ? 'Account' : (isIncome ? 'Credited to' : 'Debited from'),
+    railSource: transaction?.accountHint || (isOpening ? 'Bank / UPI' : paymentMeta.label),
     displayName: rawName,
+    reason: buildReadableTransactionReason(
+      wasAliased ? { ...transaction, reason: '' } : transaction,
+      {
+        isIncome,
+        isOpening,
+        cat,
+        paymentMeta,
+        displayName: rawName,
+      }
+    ),
   };
+}
+
+function buildReadableTransactionReason(tx, { isIncome, isOpening, cat, paymentMeta, displayName }) {
+  if (tx?.reason && String(tx.reason).trim()) {
+    return String(tx.reason).trim();
+  }
+  const amtText = formatCurrency(tx?.amount || 0);
+  const rail = paymentMeta?.label || 'UPI';
+  const acct = tx?.accountHint || '';
+  const refSuffix = tx?.upiRef ? ` · Ref ${tx.upiRef}` : '';
+
+  if (isOpening) {
+    return `Starting bank balance${acct ? ` for ${acct}` : ''}: ${amtText}`;
+  }
+  if (/^self\s+transfer/i.test(displayName)) {
+    return `Self transfer of ${amtText}${acct ? ` (${isIncome ? 'to' : 'from'} ${acct})` : ''}`;
+  }
+
+  const lowerName = String(displayName || '').toLowerCase();
+  const isGeneric = [
+    'bank debit expense',
+    'bank debit',
+    'bank credit',
+    'upi money received',
+    'upi payment',
+    'expense',
+    'income',
+    'other',
+  ].includes(lowerName);
+
+  if (isIncome) {
+    if (tx?.category === 'salary') {
+      return `Salary credited: ${amtText}${acct ? ` into ${acct}` : ''}${refSuffix}`;
+    }
+    if (tx?.category === 'refund-cashback') {
+      return `Refund / cashback of ${amtText} credited${acct ? ` into ${acct}` : ''}${refSuffix}`;
+    }
+    if (tx?.category === 'investment-returns') {
+      return `Interest / return of ${amtText} credited${acct ? ` into ${acct}` : ''}${refSuffix}`;
+    }
+    return isGeneric
+      ? `Money credited: ${amtText}${acct ? ` into ${acct}` : ''} via ${rail}${refSuffix}`
+      : `Received ${amtText} from ${displayName} via ${rail}${acct ? ` into ${acct}` : ''}${refSuffix}`;
+  }
+
+  if (isGeneric) {
+    return `Bank debit of ${amtText}${acct ? ` from ${acct}` : ''} via ${rail}${refSuffix || ' (recipient name was not included in alert)'}`;
+  }
+  const catHint = cat?.label && tx?.category !== 'other' ? ` (${cat.label})` : '';
+  return `Paid ${amtText} to ${displayName}${catHint} via ${rail}${acct ? ` from ${acct}` : ''}${refSuffix}`;
 }

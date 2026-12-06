@@ -32,9 +32,11 @@ export default function AddExpense() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const paramDate = searchParams.get('date');
+  const nowLocal = new Date();
+  const todayLocalStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
   const initialDate = paramDate && /^\d{4}-\d{2}-\d{2}$/.test(paramDate)
     ? paramDate
-    : new Date().toISOString().split('T')[0];
+    : todayLocalStr;
   const { user, currency } = useAuth();
   const [loading, setLoading] = useState(false);
   const [magicInput, setMagicInput] = useState('');
@@ -109,6 +111,10 @@ export default function AddExpense() {
         category:      activeCats[parsed.category] ? parsed.category : (nextType === 'income' ? 'upi-received' : prev.category),
         paymentMethod: parsed.paymentMethod || prev.paymentMethod,
         date:          parsed.date || prev.date,
+        note:          prev.note || parsed.reason || '',
+        reason:        parsed.reason || prev.reason || '',
+        rawAlert:      parsed.rawAlert || prev.rawAlert || '',
+        rawSms:        parsed.rawSms || prev.rawSms || '',
       }));
     }
   };
@@ -131,6 +137,13 @@ export default function AddExpense() {
       toast.error('Please paste manually into the box');
     }
   };
+
+  // Revoke previous object URL to avoid memory leaks
+  useEffect(() => {
+    return () => {
+      if (receiptPreview) URL.revokeObjectURL(receiptPreview);
+    };
+  }, [receiptPreview]);
 
   // Process any receipt File (from file picker or Android Share Sheet)
   const processReceiptFile = async (file) => {
@@ -235,6 +248,7 @@ export default function AddExpense() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
     const cleanAmt = sanitizeAmount(form.amount);
     const numAmount = Number(cleanAmt);
     if (!cleanAmt || isNaN(numAmount) || numAmount <= 0) {

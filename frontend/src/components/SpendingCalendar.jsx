@@ -15,6 +15,7 @@ import {
 } from 'date-fns';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, Plus } from 'lucide-react';
 import { formatCurrency } from '../lib/constants';
+import { isOpeningBalanceEntry, isReconciliationEntry, isSelfTransferEntry } from '../lib/balanceEngine';
 import TransactionRow from './TransactionRow';
 
 function toDayKey(dateInput) {
@@ -35,15 +36,17 @@ export default function SpendingCalendar({ expenses = [], currency = '₹' }) {
 
   // Group transactions by local YYYY-MM-DD key (heatmap tracks spending only)
   const { byDay, monthTotal, monthMaxDay, noSpendDays } = useMemo(() => {
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
     const map = {};
     expenses.forEach((exp) => {
+      if (isOpeningBalanceEntry(exp) || isReconciliationEntry(exp)) return;
       const key = toDayKey(exp.date);
       if (!map[key]) map[key] = { total: 0, incomeTotal: 0, items: [] };
       const amt = Number(exp.amount) || 0;
       if (exp.type === 'income') {
-        map[key].incomeTotal += amt;
-      } else {
-        map[key].total += amt;
+        if (!isSelfTransferEntry(exp)) map[key].incomeTotal = round2(map[key].incomeTotal + amt);
+      } else if (!isSelfTransferEntry(exp)) {
+        map[key].total = round2(map[key].total + amt);
       }
       map[key].items.push(exp);
     });
@@ -59,7 +62,7 @@ export default function SpendingCalendar({ expenses = [], currency = '₹' }) {
     daysInCurrentMonth.forEach((day) => {
       const key = toDayKey(day);
       const dayAmt = map[key]?.total || 0;
-      mTotal += dayAmt;
+      mTotal = round2(mTotal + dayAmt);
       if (dayAmt > maxDay) maxDay = dayAmt;
       if (dayAmt === 0 && !isAfter(day, today)) zeroDays += 1;
     });

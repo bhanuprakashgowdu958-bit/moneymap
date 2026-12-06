@@ -3,8 +3,10 @@ import { isNativeAndroid, LIVE_API_ORIGIN } from './nativeBridge';
 
 export const NATIVE_APP_SCHEMA = 14;
 export const OTA_READY_EVENT = 'moneymap:ota-ready';
+export const OTA_STATE_EVENT = 'moneymap:ota-state';
 
 const inFlightDownloads = new Map();
+let latestStagedUpdate = null;
 
 export function getCurrentWebVersion() {
   return import.meta.env.VITE_MONEYMAP_WEB_VERSION || '1.0.dev';
@@ -117,6 +119,7 @@ export async function downloadOtaBundle(remote) {
 
 /**
  * Checks Vercel's ota-version.json and prepares/downloads the web bundle if available.
+ * Also stages ready web bundles for automatic apply on next background/restart.
  */
 export async function checkAndPrepareOtaUpdate() {
   const availability = await checkOtaAvailability();
@@ -125,10 +128,41 @@ export async function checkAndPrepareOtaUpdate() {
   }
 
   const bundle = await downloadOtaBundle(availability.remote);
+  if (bundle?.id) {
+    await stageOtaForNextRestart(bundle.id);
+    setStagedUpdateInfo({ ...availability, bundle });
+  }
   return {
     ...availability,
     bundle,
   };
+}
+
+export async function subscribeOtaDownloadProgress(onProgress) {
+  if (!isNativeAndroid() || typeof onProgress !== 'function') return () => {};
+  try {
+    const handle = await CapacitorUpdater.addListener('download', (state) => {
+      if (typeof state?.percent === 'number') {
+        onProgress(state.percent, state.bundle);
+      }
+    });
+    return () => {
+      if (handle && typeof handle.remove === 'function') {
+        handle.remove().catch(() => {});
+      }
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export function getStagedUpdateInfo() {
+  return latestStagedUpdate;
+}
+
+export function setStagedUpdateInfo(info) {
+  latestStagedUpdate = info || null;
+  window.dispatchEvent(new CustomEvent(OTA_STATE_EVENT, { detail: latestStagedUpdate }));
 }
 
 /**

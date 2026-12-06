@@ -71,19 +71,37 @@ export async function resolveTokenUid(token) {
 }
 
 /**
- * Read the user's preferred currency symbol from Firestore (defaults to ₹).
+ * Read the user's currency symbol and saved person name aliases from Firestore.
  */
-export async function getUserCurrency(uid) {
+export async function getUserWebhookPrefs(uid) {
   try {
     const res = await fetch(
       `${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}?key=${FIREBASE_API_KEY}`
     );
-    if (!res.ok) return '₹';
+    if (!res.ok) return { currency: '₹', nameAliases: {} };
     const docData = await res.json();
-    return docData?.fields?.currency?.stringValue || '₹';
+    const currency = docData?.fields?.currency?.stringValue || '₹';
+    const rawAliases = docData?.fields?.nameAliases?.mapValue?.fields || {};
+    const nameAliases = {};
+    for (const [k, v] of Object.entries(rawAliases)) {
+      const target = String(v?.stringValue || '').trim();
+      const key = String(k || '').trim().toLowerCase();
+      if (key && target) {
+        nameAliases[key] = target;
+      }
+    }
+    return { currency, nameAliases };
   } catch {
-    return '₹';
+    return { currency: '₹', nameAliases: {} };
   }
+}
+
+/**
+ * Read the user's preferred currency symbol from Firestore (defaults to ₹).
+ */
+export async function getUserCurrency(uid) {
+  const { currency } = await getUserWebhookPrefs(uid);
+  return currency;
 }
 
 function formatAmt(val, currency = '₹') {
@@ -162,6 +180,9 @@ export async function evaluateCategoryBudget(uid, category, month, year, currenc
     for (const d of docs) {
       const f = d.fields || {};
       if (readFirestoreValue(f.type) === 'income') continue;
+      if (f.isOpeningBalance?.booleanValue) continue;
+      const expTitle = String(readFirestoreValue(f.title) || '');
+      if (/^self\s+transfer/i.test(expTitle)) continue;
       const expCat = readFirestoreValue(f.category);
       if (expCat !== category) continue;
 

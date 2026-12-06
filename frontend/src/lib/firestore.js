@@ -240,12 +240,44 @@ export async function addExpense(uid, data) {
   return localId;
 }
 
-export async function updateExpense(uid, expenseId, data) {
+export async function updateExpense(uid, expenseId, data = {}) {
+  const { id: _ignoredId, ...cleanData } = data || {};
+  const localPatch = { ...cleanData };
+  const firestorePatch = { ...cleanData, updatedAt: serverTimestamp() };
+
+  if (cleanData.amount !== undefined && cleanData.amount !== null && cleanData.amount !== '') {
+    const numAmt = Number(cleanData.amount);
+    if (Number.isFinite(numAmt)) {
+      localPatch.amount = numAmt;
+      firestorePatch.amount = numAmt;
+    } else {
+      delete localPatch.amount;
+      delete firestorePatch.amount;
+    }
+  } else {
+    delete localPatch.amount;
+    delete firestorePatch.amount;
+  }
+
+  if (cleanData.date !== undefined && cleanData.date !== null && cleanData.date !== '') {
+    const parsedDate = cleanData.date?.toDate?.() ?? new Date(cleanData.date);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      localPatch.date = parsedDate.toISOString();
+      firestorePatch.date = Timestamp.fromDate(parsedDate);
+    } else {
+      delete localPatch.date;
+      delete firestorePatch.date;
+    }
+  } else {
+    delete localPatch.date;
+    delete firestorePatch.date;
+  }
+
   const storageKey = getExpenseStorageKey(uid);
   const expenses = loadLocal(storageKey, isDemoUser(uid) ? getInitialDemoExpenses() : []);
   const updated = expenses.map((e) =>
     e.id === expenseId
-      ? { ...e, ...data, amount: Number(data.amount), date: new Date(data.date).toISOString() }
+      ? { ...e, ...localPatch }
       : e
   );
   saveLocal(storageKey, updated);
@@ -254,15 +286,7 @@ export async function updateExpense(uid, expenseId, data) {
   if (isFirebaseConfigured && db && !isDemoUser(uid)) {
     try {
       const ref = doc(db, 'users', uid, 'expenses', expenseId);
-      await withTimeout(
-        updateDoc(ref, {
-          ...data,
-          amount: Number(data.amount),
-          date: Timestamp.fromDate(new Date(data.date)),
-          updatedAt: serverTimestamp(),
-        }),
-        1500
-      );
+      await withTimeout(updateDoc(ref, firestorePatch), 1500);
     } catch (err) {
       console.warn('Firestore updateExpense notice:', err.message);
     }
@@ -299,9 +323,11 @@ function emitLocalExpenseUpdate(uid) {
 
 function normalizeFirestoreExpenseDoc(d) {
   const data = d.data();
+  const numAmount = Number(data.amount);
   return {
     id: d.id,
     ...data,
+    amount: Number.isFinite(numAmount) ? numAmount : 0,
     type: data.type === 'income' ? 'income' : 'expense',
     date: data.date?.toDate?.() ?? new Date(data.date),
   };
@@ -309,11 +335,15 @@ function normalizeFirestoreExpenseDoc(d) {
 
 function loadCachedExpenses(uid) {
   const defaultData = isDemoUser(uid) ? getInitialDemoExpenses() : [];
-  return loadLocal(getExpenseStorageKey(uid), defaultData).map((e) => ({
-    ...e,
-    type: e.type === 'income' ? 'income' : 'expense',
-    date: new Date(e.date),
-  }));
+  return loadLocal(getExpenseStorageKey(uid), defaultData).map((e) => {
+    const numAmount = Number(e.amount);
+    return {
+      ...e,
+      amount: Number.isFinite(numAmount) ? numAmount : 0,
+      type: e.type === 'income' ? 'income' : 'expense',
+      date: new Date(e.date),
+    };
+  });
 }
 
 export function applyExpenseFilters(expenses, { month, year, category, type } = {}) {
@@ -418,6 +448,9 @@ export async function getRecentExpenses(uid, count = 5, preloadedExpenses = null
 export async function getMonthlyStats(uid, month, year, preloadedExpenses = null) {
   const all = preloadedExpenses || await getExpenses(uid);
   const curTransactions = all.filter((e) => {
+    if (e?.isOpeningBalance || e?.category === 'opening-balance') return false;
+    if (e?.isReconciliation || e?.source === 'reconciliation') return false;
+    if (/^self\s+transfer/i.test(String(e?.title || '').trim())) return false;
     const d = new Date(e.date);
     return d.getMonth() + 1 === Number(month) && d.getFullYear() === Number(year);
   });
@@ -425,8 +458,9 @@ export async function getMonthlyStats(uid, month, year, preloadedExpenses = null
   const curExpenses = curTransactions.filter((e) => e.type !== 'income');
   const curIncomes = curTransactions.filter((e) => e.type === 'income');
 
-  const total = curExpenses.reduce((s, e) => s + e.amount, 0);
-  const incomeTotal = curIncomes.reduce((s, e) => s + e.amount, 0);
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const total = round2(curExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0));
+  const incomeTotal = round2(curIncomes.reduce((s, e) => s + (Number(e.amount) || 0), 0));
 
   const byCategory = {};
   curExpenses.forEach((e) => {
@@ -458,10 +492,13 @@ export async function getWeeklyData(uid, preloadedExpenses = null) {
   const dayMap = {};
   all.forEach((e) => {
     if (e.type === 'income') return;
+    if (e?.isOpeningBalance || e?.category === 'opening-balance') return;
+    if (e?.isReconciliation || e?.source === 'reconciliation') return;
+    if (/^self\s+transfer/i.test(String(e?.title || '').trim())) return;
     const d = new Date(e.date);
     if (d >= sevenDaysAgo) {
-      const key = d.toISOString().split('T')[0];
-      dayMap[key] = (dayMap[key] || 0) + e.amount;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      dayMap[key] = (dayMap[key] || 0) + (Number(e.amount) || 0);
     }
   });
 

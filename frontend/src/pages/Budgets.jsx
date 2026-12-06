@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { subscribeToBudgets, subscribeToExpenses, setBudget, deleteBudget } from '../lib/firestore';
 import { CATEGORIES, formatCurrency, getBudgetStatus } from '../lib/constants';
+import { isOpeningBalanceEntry, isReconciliationEntry, isSelfTransferEntry } from '../lib/balanceEngine';
 import toast from 'react-hot-toast';
 
 const now = new Date();
@@ -38,12 +39,13 @@ export default function Budgets() {
   }, [user?.uid]);
 
   const budgets = useMemo(() => {
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
     const spendMap = {};
     allExpenses.forEach((e) => {
-      if (e.type === 'income') return;
+      if (e.type === 'income' || isOpeningBalanceEntry(e) || isReconciliationEntry(e) || isSelfTransferEntry(e)) return;
       const d = new Date(e.date);
       if (d.getMonth() + 1 === currentMonth && d.getFullYear() === currentYear) {
-        spendMap[e.category] = (spendMap[e.category] || 0) + e.amount;
+        spendMap[e.category] = round2((spendMap[e.category] || 0) + (Number(e.amount) || 0));
       }
     });
     return rawBudgets.map((b) => {
